@@ -58,6 +58,32 @@ function cursorAll(store, index, range) {
   }));
 }
 
+function unparkSameNamePunches(t, staffId, cleanName, renameUnsynced) {
+  const cur = t.objectStore("punches").index("staff").openCursor(IDBKeyRange.only(staffId));
+  cur.onsuccess = e => {
+    const c = e.target.result;
+    if (!c) return;
+    const p = c.value;
+    if (p && p.parked === "blocked by server (same-name conflict)") {
+      if (cleanName) p.staffName = cleanName;
+      p.synced = 0;
+      p.rev = (p.rev || 0) + 1;
+      delete p.parked;
+      if (typeof p.note === "string") {
+        p.note = p.note
+          .replace(/\s*·\s*not synced:\s*blocked by server \(same-name conflict\)/g, "")
+          .replace(/^not synced:\s*blocked by server \(same-name conflict\)\s*(?:·\s*)?/, "")
+          .trim();
+      }
+      c.update(p);
+    } else if (renameUnsynced && p && p.synced === 0 && cleanName) {
+      p.staffName = cleanName;
+      c.update(p);
+    }
+    c.continue();
+  };
+}
+
 const DBX = {
   // punches
   savePunch(p) { return tx("punches", "readwrite", s => s.put(p)); },
@@ -144,6 +170,7 @@ const DBX = {
           const r = g.result;
           if (!r) return;
           r.synced = 1;
+          delete r.rejected;
           if (scrub) {
             if (Array.isArray(r.d) && r.d.length === 128) {
               delete r.d;
@@ -184,8 +211,8 @@ const DBX = {
       allF.onsuccess = () => {
         const rows = allF.result || [];
         rows.forEach(r => {
-          if (!r.synced) {
-            if (r.staffId) unsyncedStaff.add(r.staffId);
+          if (!r.synced || r.rejected) {
+            if (!r.synced && r.staffId) unsyncedStaff.add(r.staffId);
             return;
           }
           let dirty = false;
@@ -228,7 +255,7 @@ const DBX = {
   // the switch has synced since, so the local value stands until the next refresh.
   replaceStaff(list, revs) {
     return openDB().then(db => new Promise((resolve, reject) => {
-      const t = db.transaction("staff", "readwrite");
+      const t = db.transaction(["staff", "punches"], "readwrite");
       const s = t.objectStore("staff");
       const keep = new Set(list.map(x => x.id));
       const switchedSince = row => !!revs && (row.srev || 0) !== (revs[row.id] || 0);
@@ -243,7 +270,16 @@ const DBX = {
           // has not reached the server yet (pending + activeSet) wins until the next sync carries it.
           const localSwitch = (prev.pending === 1 && prev.activeSet === true) || (prev.id !== undefined && switchedSince(prev));
           const active = localSwitch ? prev.active !== false : x.active !== false;
-          s.put(Object.assign({}, prev, clean, { active }));
+          const nextRow = Object.assign({}, prev, clean, { active });
+          if (!x.rejected) {
+            delete nextRow.rejected;
+            delete nextRow.rejectReason;
+            delete nextRow.rejectSuggestedName;
+            delete nextRow.rejectExistingName;
+            delete nextRow.rejectExistingActive;
+            if (prev.rejected && active) unparkSameNamePunches(t, x.id, nextRow.name || "", false);
+          }
+          s.put(nextRow);
         });
         // A person added on this tablet and not yet accepted by the server (pending) is not in the
         // server's list yet, so the refresh must not switch them off.
@@ -296,8 +332,54 @@ const DBX = {
         const g = s.get(id);
         g.onsuccess = () => {
           const r = g.result; if (!r) return;
-          if (revs && (r.srev || 0) !== (revs[id] || 0)) return;
-          delete r.pending; delete r.activeSet; s.put(r);
+          if (revs && Object.prototype.hasOwnProperty.call(revs, id) && (r.srev || 0) !== (revs[id] || 0)) return;
+          delete r.pending; delete r.activeSet; delete r.rejected; delete r.rejectReason; delete r.rejectSuggestedName; delete r.rejectExistingName; delete r.rejectExistingActive; s.put(r);
+        };
+      });
+      t.oncomplete = () => resolve();
+      t.onerror = () => reject(t.error);
+    }));
+  },
+  // Staff rows rejected by the server (e.g. same-name conflict) stop queuing forever and store conflict metadata.
+  markStaffRejected(rejectedList, revs) {
+    return openDB().then(db => new Promise((resolve, reject) => {
+      const t = db.transaction("staff", "readwrite");
+      const s = t.objectStore("staff");
+      (rejectedList || []).forEach(item => {
+        const id = typeof item === "string" ? item : (item && (item.id || item.staffId));
+        if (!id) return;
+        const g = s.get(id);
+        g.onsuccess = () => {
+          const r = g.result; if (!r) return;
+          if (revs && Object.prototype.hasOwnProperty.call(revs, id) && (r.srev || 0) !== (revs[id] || 0)) return;
+          delete r.pending;
+          delete r.activeSet;
+          r.active = false;
+          r.rejected = true;
+          r.rejectReason = (item && item.reason) || "same_name_conflict";
+          r.rejectSuggestedName = (item && item.suggestedName) || "";
+          r.rejectExistingName = (item && item.existingName) || "";
+          r.rejectExistingActive = item && item.existingActive !== false;
+          s.put(r);
+        };
+      });
+      t.oncomplete = () => resolve();
+      t.onerror = () => reject(t.error);
+    }));
+  },
+  // Faces belonging to a rejected staff record stop retrying while preserving local diagnostic visibility.
+  markFacesRejected(faceIds) {
+    return openDB().then(db => new Promise((resolve, reject) => {
+      const t = db.transaction("faces", "readwrite");
+      const s = t.objectStore("faces");
+      (faceIds || []).forEach(id => {
+        const g = s.get(id);
+        g.onsuccess = () => {
+          const r = g.result; if (!r) return;
+          r.synced = 1;
+          delete r.pending;
+          r.rejected = true;
+          s.put(r);
         };
       });
       t.oncomplete = () => resolve();
@@ -333,6 +415,59 @@ const DBX = {
         r.srev = (r.srev || 0) + 1;
         s.put(r);
         out = r;
+      };
+      t.oncomplete = () => resolve(out);
+      t.onerror = () => reject(t.error);
+    }));
+  },
+  deleteStaff(id) {
+    return openDB().then(db => new Promise((resolve, reject) => {
+      const t = db.transaction(["staff", "faces"], "readwrite");
+      t.objectStore("staff").delete(id);
+      const cur = t.objectStore("faces").index("staff").openCursor(IDBKeyRange.only(id));
+      cur.onsuccess = e => {
+        const c = e.target.result;
+        if (c) { c.delete(); c.continue(); }
+      };
+      t.oncomplete = () => resolve();
+      t.onerror = () => reject(t.error);
+    }));
+  },
+  renameRejectedStaff(id, newName) {
+    const cleanName = String(newName || "").trim().replace(/\s+/g, " ");
+    return openDB().then(db => new Promise((resolve, reject) => {
+      const t = db.transaction(["staff", "faces", "punches"], "readwrite");
+      const ss = t.objectStore("staff");
+      let out = null;
+      const g = ss.get(id);
+      g.onsuccess = () => {
+        const r = g.result;
+        if (!r || !cleanName) return;
+        r.name = cleanName;
+        r.active = true;
+        r.pending = 1;
+        r.srev = (r.srev || 0) + 1;
+        delete r.activeSet;
+        delete r.rejected;
+        delete r.rejectReason;
+        delete r.rejectSuggestedName;
+        delete r.rejectExistingName;
+        delete r.rejectExistingActive;
+        ss.put(r);
+        out = r;
+        const cur = t.objectStore("faces").index("staff").openCursor(IDBKeyRange.only(id));
+        cur.onsuccess = e => {
+          const c = e.target.result;
+          if (!c) return;
+          const f = c.value;
+          f.staffName = cleanName;
+          f.synced = 0;
+          delete f.rejected;
+          delete f.rejectReason;
+          c.update(f);
+          c.continue();
+        };
+        unparkSameNamePunches(t, id, cleanName, true);
       };
       t.oncomplete = () => resolve(out);
       t.onerror = () => reject(t.error);

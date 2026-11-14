@@ -342,13 +342,16 @@
     return !!(s && (s.pinhash || (state.redactedMode && (s.hasPin || s.pinRedacted))));
   }
   function usableFaces() {
-    // only staff with >= minSamples samples and an active roster entry
+    // only staff with >= minSamples samples and an active, non-rejected roster entry
     const count = new Map();
     state.faces.forEach(f => count.set(f.staffId, (count.get(f.staffId) || 0) + 1));
-    return state.faces.filter(f => count.get(f.staffId) >= C.match.minSamples && (state.staff.get(f.staffId) || {}).active !== false);
+    return state.faces.filter(f => {
+      const st = state.staff.get(f.staffId);
+      return count.get(f.staffId) >= C.match.minSamples && st && st.active !== false && !st.rejected;
+    });
   }
   function enrolledStaffCount() {
-    const active = [...state.staff.values()].filter(s => s.active !== false);
+    const active = [...state.staff.values()].filter(s => s.active !== false && !s.rejected);
     return active.filter(s => sampleCount(s.id) >= C.match.minSamples).length;
   }
   const staffNames = () => new Map([...state.staff.values()].map(s => [s.id, s.name]));
@@ -583,6 +586,7 @@
   async function punch(staffId, method, confidence, src, forcedDirection, note) {
     const st = state.staff.get(staffId);
     if (!st) { toast("Unknown staff id", true); return null; }
+    if (st.rejected) { toast("Staff profile blocked by server", true); return null; }
     if (!forcedDirection && st.active === false) { toast("Staff account is inactive", true); return null; }
     const n = nowLocal();
     const last = await lastPunchRecent(staffId);
@@ -1073,13 +1077,13 @@
     Keypad.open("Enter your PIN", async pin => {
       if (pin === null) return;
       const h = await sha256(pin);
-      let st = [...state.staff.values()].find(s => s.pinhash === h && s.active !== false);
+      let st = [...state.staff.values()].find(s => s.pinhash === h && s.active !== false && !s.rejected);
       if (!st && state.redactedMode) {
         try {
           const vr = await Sync.verify({ method: "pin", pinhash: h });
           if (vr && vr.matched && vr.staffId) {
             st = state.staff.get(vr.staffId);
-            if (st && st.active === false) st = null;
+            if (st && (st.active === false || st.rejected)) st = null;
           }
         } catch (err) {
           toast("Offline - server PIN check unavailable", true);
@@ -1222,7 +1226,7 @@
   // ----- enrol -----
   function staffMatches(q) {
     q = (q || "").trim().toLowerCase();
-    return [...state.staff.values()].filter(s => s.active !== false && (!q || s.name.toLowerCase().includes(q) || (s.officialName || "").toLowerCase().includes(q)))
+    return [...state.staff.values()].filter(s => s.active !== false && !s.rejected && (!q || s.name.toLowerCase().includes(q) || (s.officialName || "").toLowerCase().includes(q) || (s.fatherName || "").toLowerCase().includes(q)))
       .sort((a, b) => a.name.localeCompare(b.name));
   }
   function sampleCount(staffId) {
@@ -1232,7 +1236,7 @@
   }
 
   function updateEnrolCoverage() {
-    const active = [...state.staff.values()].filter(s => s.active !== false);
+    const active = [...state.staff.values()].filter(s => s.active !== false && !s.rejected);
     const ready = active.filter(s => sampleCount(s.id) >= C.match.minSamples).length;
     const pct = active.length ? Math.round((ready / active.length) * 100) : 0;
     if ($("enCoverageTxt")) $("enCoverageTxt").textContent = active.length ? `${ready} of ${active.length} active staff enrolled with Face ID` : "Roster empty — refresh from server";
@@ -1248,7 +1252,7 @@
     else if (state.enFilter === "ready") list = list.filter(s => sampleCount(s.id) >= C.match.minSamples);
     else if (state.enFilter === "pin") list = list.filter(s => hasStaffPin(s));
 
-    el.innerHTML = list.map(s => `<div data-id="${esc(s.id)}" class="${s.id === state.enrol.staffId ? "sel" : ""}">${esc(s.name)}<small>${sampleCount(s.id)} samples${hasStaffPin(s) ? " · PIN" : ""}</small></div>`).join("") || `<div class="muted">No staff in the roster. Settings → Refresh roster.</div>`;
+    el.innerHTML = list.map(s => `<div data-id="${esc(s.id)}" class="${s.id === state.enrol.staffId ? "sel" : ""}">${esc(s.name)}<small>${s.fatherName ? `Father: ${esc(s.fatherName)} · ` : ""}${sampleCount(s.id)} samples${hasStaffPin(s) ? " · PIN" : ""}</small></div>`).join("") || `<div class="muted">No staff in the roster. Settings → Refresh roster.</div>`;
     el.querySelectorAll("div[data-id]").forEach(d => d.addEventListener("click", () => selectEnrol(d.dataset.id)));
   }
   $("enSearch").addEventListener("input", e => renderEnrolList(e.target.value));
@@ -1260,6 +1264,8 @@
 
   function selectEnrol(id) {
     const st = state.staff.get(id); if (!st) return;
+    if (st.rejected) { toast(`${st.name} is blocked by server validation; use a distinct name.`, true, 4500); return; }
+    if (st.active === false) { toast(`${st.name} is switched off. Switch them on in the Staff tab first.`, true, 4500); return; }
     state.enrol = { staffId: id, samples: [], pin: null };
     state.lastEnrolDet = null;
     state.lastEnrolDetAt = 0;
@@ -1576,9 +1582,10 @@
 
   // ----- staff -----
   function renderStaff() {
-    // people switched off go last; within each group by name
-    const allRows = [...state.staff.values()].sort((a, b) => ((a.active === false) - (b.active === false)) || a.name.localeCompare(b.name));
-    const active = allRows.filter(s => s.active !== false);
+    // people switched off or blocked go last; within each group by name
+    const isInactive = s => s.active === false || !!s.rejected;
+    const allRows = [...state.staff.values()].sort((a, b) => (isInactive(a) - isInactive(b)) || a.name.localeCompare(b.name));
+    const active = allRows.filter(s => !isInactive(s));
     const faceReady = active.filter(s => sampleCount(s.id) >= C.match.minSamples).length;
     const pinReady = active.filter(s => hasStaffPin(s)).length;
     const missing = active.filter(s => sampleCount(s.id) < C.match.minSamples && !hasStaffPin(s)).length;
@@ -1589,27 +1596,42 @@
     if ($("kpiStMissing")) $("kpiStMissing").textContent = String(missing);
 
     const q = ($("stSearch") ? $("stSearch").value : "").trim().toLowerCase();
-    let rows = allRows.filter(s => !q || s.name.toLowerCase().includes(q) || (s.officialName || "").toLowerCase().includes(q));
+    let rows = allRows.filter(s =>
+      !q ||
+      s.name.toLowerCase().includes(q) ||
+      (s.officialName || "").toLowerCase().includes(q) ||
+      (s.fatherName || "").toLowerCase().includes(q)
+    );
     // The enrolment filters follow the KPI cards above: active people only.
-    if (state.stFilter === "face") rows = rows.filter(s => s.active !== false && sampleCount(s.id) >= C.match.minSamples);
-    else if (state.stFilter === "pin") rows = rows.filter(s => s.active !== false && hasStaffPin(s) && sampleCount(s.id) < C.match.minSamples);
-    else if (state.stFilter === "none") rows = rows.filter(s => s.active !== false && sampleCount(s.id) < C.match.minSamples && !hasStaffPin(s));
-    else if (state.stFilter === "off") rows = rows.filter(s => s.active === false);
+    if (state.stFilter === "face") rows = rows.filter(s => !isInactive(s) && sampleCount(s.id) >= C.match.minSamples);
+    else if (state.stFilter === "pin") rows = rows.filter(s => !isInactive(s) && hasStaffPin(s) && sampleCount(s.id) < C.match.minSamples);
+    else if (state.stFilter === "none") rows = rows.filter(s => !isInactive(s) && sampleCount(s.id) < C.match.minSamples && !hasStaffPin(s));
+    else if (state.stFilter === "off") rows = rows.filter(s => isInactive(s));
 
     const tb = $("stTable").querySelector("tbody");
     tb.innerHTML = rows.map(s => {
-      const off = s.active === false;
+      const blocked = !!s.rejected;
+      const off = blocked || s.active === false;
       const sc = sampleCount(s.id);
       const isCloudOnly = state.redactedMode && state.faces.filter(f => f.staffId === s.id).length === 0 && sc >= C.match.minSamples;
       const sampleBadge = sc >= C.match.minSamples
         ? `<span class="tag ok">${sc} / ${C.match.maxSamples} ${isCloudOnly ? "cloud" : "ready"}</span>`
         : (sc > 0 ? `${sc} <span class="tag warn">below ${C.match.minSamples}</span>` : `<span class="muted">0</span>`);
-      const activeCell = off
-        ? `<span class="tag off">off</span> <button class="btn small" type="button" data-on="${esc(s.id)}">Switch on</button>`
-        : `<button class="btn small" type="button" data-off="${esc(s.id)}">Switch off</button>`;
-      // a switched-off person cannot be enrolled until they are switched back on
-      const enrolCell = off ? "" : `<button class="btn small" type="button" data-en="${esc(s.id)}">Enrol</button>`;
-      return `<tr${off ? ` class="isOff"` : ""}><td class="dimOff"><div class="staffCell"><span class="avatarCircle">${esc(initials(s.name))}</span><div><b>${esc(s.name)}</b>${s.officialName ? `<br><small class="muted">${esc(s.officialName)}</small>` : ""}</div></div></td><td class="dimOff">${sampleBadge}</td><td class="dimOff">${hasStaffPin(s) ? `<span class="tag ok">yes</span>` : "—"}</td><td class="activeCell">${activeCell}</td><td>${enrolCell}</td></tr>`;
+      const activeCell = blocked
+        ? `<span class="tag off">blocked</span>`
+        : (off
+          ? `<span class="tag off">off</span> <button class="btn small" type="button" data-on="${esc(s.id)}">Switch on</button>`
+          : `<button class="btn small" type="button" data-off="${esc(s.id)}">Switch off</button>`);
+      // a switched-off or blocked person cannot be enrolled; blocked rows offer Use suggested / Remove
+      const enrolCell = blocked
+        ? `${s.rejectSuggestedName ? `<button class="btn small" type="button" data-rej-use="${esc(s.id)}" title="${esc(s.rejectSuggestedName)}">Use suggested</button> ` : ""}<button class="btn small ghost" type="button" data-rej-del="${esc(s.id)}">Remove</button>`
+        : (off ? "" : `<button class="btn small" type="button" data-en="${esc(s.id)}">Enrol</button>`);
+      const subBits = [];
+      if (s.officialName) subBits.push(esc(s.officialName));
+      if (s.fatherName) subBits.push(`Father: ${esc(s.fatherName)}`);
+      const subHtml = subBits.length ? `<br><small class="muted">${subBits.join(" · ")}</small>` : "";
+      const rejHtml = blocked ? ` <span class="tag warn" title="${esc(s.rejectSuggestedName ? `Try "${s.rejectSuggestedName}"` : "Blocked by server")}">sync blocked</span>` : "";
+      return `<tr${off ? ` class="isOff"` : ""}><td class="dimOff"><div class="staffCell"><span class="avatarCircle">${esc(initials(s.name))}</span><div><b>${esc(s.name)}</b>${rejHtml}${subHtml}</div></div></td><td class="dimOff">${sampleBadge}</td><td class="dimOff">${hasStaffPin(s) ? `<span class="tag ok">yes</span>` : "—"}</td><td class="activeCell">${activeCell}</td><td>${enrolCell}</td></tr>`;
     }).join("") || `<tr><td colspan="5" class="muted">${state.stFilter === "off" ? "Nobody is switched off." : (state.staff.size ? "No staff match this filter." : "Roster empty. Add staff with the box above, or refresh from the server.")}</td></tr>`;
     tb.querySelectorAll("button[data-en]").forEach(b => b.addEventListener("click", () => { showTab("enrol"); selectEnrol(b.dataset.en); }));
     tb.querySelectorAll("button[data-off]").forEach(b => b.addEventListener("click", () => {
@@ -1619,6 +1641,41 @@
       setStaffActive(st.id, false);
     }));
     tb.querySelectorAll("button[data-on]").forEach(b => b.addEventListener("click", () => setStaffActive(b.dataset.on, true)));
+    tb.querySelectorAll("button[data-rej-use]").forEach(b => b.addEventListener("click", async () => {
+      const st = state.staff.get(b.dataset.rejUse);
+      if (!st || !st.rejectSuggestedName) return;
+      const nextName = st.rejectSuggestedName;
+      await DBX.renameRejectedStaff(st.id, nextName);
+      await loadData();
+      renderStaff();
+      renderEnrolList($("enSearch") ? $("enSearch").value : "");
+      updateSyncDot();
+      toast(`Renamed to ${nextName}. Syncing…`);
+      Sync.run("staff").catch(() => {});
+    }));
+    tb.querySelectorAll("button[data-rej-del]").forEach(b => b.addEventListener("click", async () => {
+      const st = state.staff.get(b.dataset.rejDel);
+      if (!st) return;
+      await DBX.deleteStaff(st.id);
+      if (state.enrol.staffId === st.id) {
+        state.enrol = { staffId: null, samples: [], pin: null };
+        renderSamples();
+      }
+      if (state.manualStaff === st.id) {
+        state.manualStaff = null;
+        if ($("mnIn")) $("mnIn").disabled = true;
+        if ($("mnOut")) $("mnOut").disabled = true;
+      }
+      if (state.streak.staffId === st.id) resetStreak();
+      if (state.live && state.live.staffId === st.id) state.live = null;
+      await loadData();
+      renderStaff();
+      renderEnrolList($("enSearch") ? $("enSearch").value : "");
+      if ($("manual") && $("manual").classList.contains("open")) renderManualList($("mnSearch") ? $("mnSearch").value : "");
+      updateSyncDot();
+      updateKioskHud();
+      toast(`Removed ${st.name}.`);
+    }));
     DBX.getMeta("rosterAt", "").then(at => $("stInfo").textContent = at ? `roster refreshed ${new Date(at).toLocaleString()}` : "roster never refreshed");
   }
   if ($("stSearch")) $("stSearch").addEventListener("input", renderStaff);
@@ -1643,6 +1700,8 @@
   // PIN and is not offered for enrolment; their enrolment rows stay on the tablet. The switch is
   // queued (pending + activeSet, srev bumped) and the next sync carries it to the server.
   async function setStaffActive(id, on) {
+    const existing = state.staff.get(id);
+    if (existing && existing.rejected && on) { toast(`${existing.name} was blocked by server validation and cannot be switched on`, true, 4500); return null; }
     const st = await DBX.setStaffActive(id, !!on);
     if (!st) { toast("Unknown staff id", true); return null; }
     if (!on) {
@@ -1664,25 +1723,175 @@
     return st;
   }
 
+  const cleanDoorFather = raw => String(raw || "").trim().replace(/\s+/g, " ").slice(0, 60);
+  const normDoorNameKey = raw => String(raw || "").trim().replace(/\s+/g, " ").toLowerCase();
+
+  function findLocalSameNameClash(name) {
+    const k = normDoorNameKey(name);
+    if (!k) return null;
+    let offMatch = null;
+    let rejMatch = null;
+    for (const s of state.staff.values()) {
+      if (normDoorNameKey(s.name) !== k) continue;
+      if (s.rejected) { if (!rejMatch) rejMatch = s; continue; }
+      if (s.active !== false) return s;
+      if (!offMatch) offMatch = s;
+    }
+    return offMatch || rejMatch;
+  }
+
+  function suggestDistinctDoorName(baseName, fatherName) {
+    const used = new Set([...state.staff.values()].map(s => normDoorNameKey(s.name)).filter(Boolean));
+    const base = String(baseName || "").trim().replace(/\s+/g, " ").slice(0, 80);
+    if (!base) return "";
+    const fat = cleanDoorFather(fatherName);
+    const joinWithin80 = (b, suffix) => {
+      const keep = Math.max(1, 80 - suffix.length);
+      return `${b.slice(0, keep).trimEnd()}${suffix}`;
+    };
+    if (fat) {
+      const sfx1 = ` (${fat})`;
+      const cand1 = joinWithin80(base, sfx1);
+      if (!used.has(normDoorNameKey(cand1))) return cand1;
+      for (let i = 2; i < 100; i++) {
+        const cand = joinWithin80(base, ` (${fat} ${i})`);
+        if (!used.has(normDoorNameKey(cand))) return cand;
+      }
+    }
+    for (let i = 2; i < 100; i++) {
+      const cand = joinWithin80(base, ` (${i})`);
+      if (!used.has(normDoorNameKey(cand))) return cand;
+    }
+    return joinWithin80(base, " (2)");
+  }
+
+  let sameNameBoxTarget = null;
+  function hideStaffSameNameBox() {
+    sameNameBoxTarget = null;
+    if ($("stSameNameBox")) $("stSameNameBox").hidden = true;
+  }
+
+  function showStaffSameNameBox(clash, enteredName, fatherName) {
+    const box = $("stSameNameBox");
+    if (!box) return;
+    const suggested = suggestDistinctDoorName(enteredName, fatherName);
+    const isBlocked = !!clash.rejected;
+    const isOff = !isBlocked && clash.active === false;
+    sameNameBoxTarget = { id: clash.id, active: !isOff && !isBlocked, rejected: isBlocked, name: enteredName, fatherName, suggested };
+    $("stSameNameTitle").textContent = isBlocked
+      ? `${clash.name} was blocked by server validation.`
+      : (isOff
+        ? `${clash.name} is switched off on this tablet.`
+        : `${clash.name} is already on the roster.`);
+    $("stSameNameSub").textContent = isBlocked
+      ? `Use a distinct name such as "${suggested}" for a different person.`
+      : (isOff
+        ? `Switch them back on instead of adding a duplicate, or add a different person as "${suggested}".`
+        : `Open their record in Enrol to update face or PIN, or add a different person as "${suggested}".`);
+    $("stSameOpenBtn").hidden = isOff || isBlocked;
+    $("stSameEnableBtn").hidden = !isOff || isBlocked;
+    $("stSameSuggestBtn").textContent = `Different person: use "${suggested}"`;
+    box.hidden = false;
+  }
+
   // Add a person on this tablet. They can be enrolled and can punch straight away; the next
   // sync sends them to the server, which then includes them in every roster for this site.
-  async function addLocalStaff(rawName) {
+  async function addLocalStaff(rawName, rawFatherOrOpts) {
     const name = String(rawName || "").trim().replace(/\s+/g, " ").slice(0, 80);
     if (name.length < 2) { toast("Type the staff member's name first", true); return null; }
-    const dup = [...state.staff.values()].some(s => s.active !== false && String(s.name || "").toLowerCase() === name.toLowerCase());
-    if (dup) { toast(`${name} is already on the roster`, true); return null; }
+    const rawFather = rawFatherOrOpts === undefined
+      ? ($("stNewFather") ? $("stNewFather").value : "")
+      : (typeof rawFatherOrOpts === "string" ? rawFatherOrOpts : (rawFatherOrOpts && rawFatherOrOpts.fatherName) || "");
+    const fatherName = cleanDoorFather(rawFather);
+    const clash = findLocalSameNameClash(name);
+    if (clash) {
+      showStaffSameNameBox(clash, name, fatherName);
+      toast(
+        clash.rejected
+          ? `${clash.name} is blocked by server validation; use a distinct name`
+          : (clash.active === false ? `${clash.name} is already in the roster (switched off)` : `${clash.name} is already on the roster`),
+        true
+      );
+      return null;
+    }
+    hideStaffSameNameBox();
     const st = { id: "loc-" + uuid(), name, officialName: "", active: true, pending: 1 };
+    if (fatherName) st.fatherName = fatherName;
     await DBX.saveStaff(st);
     await loadData();
     renderStaff(); renderEnrolList($("enSearch").value);
     toast(`${name} added. Enrol a face or a PIN next.`);
-    Sync.run("staff").catch(() => {});
+    Sync.run("staff").then(async r => {
+      if (r && r.ok === false && /Same-name conflict/i.test(r.msg || "")) {
+        toast(r.msg, true, 4500);
+        await loadData();
+        if (state.mgrOpen) renderStaff();
+      }
+    }).catch(() => {});
     return st;
   }
+  if ($("stSameOpenBtn")) {
+    $("stSameOpenBtn").addEventListener("click", () => {
+      const target = sameNameBoxTarget;
+      hideStaffSameNameBox();
+      if (!target) return;
+      if ($("stNewName")) $("stNewName").value = "";
+      if ($("stNewFather")) $("stNewFather").value = "";
+      showTab("enrol");
+      selectEnrol(target.id);
+    });
+  }
+  if ($("stSameEnableBtn")) {
+    $("stSameEnableBtn").addEventListener("click", async () => {
+      const target = sameNameBoxTarget;
+      hideStaffSameNameBox();
+      if (!target) return;
+      if ($("stNewName")) $("stNewName").value = "";
+      if ($("stNewFather")) $("stNewFather").value = "";
+      await setStaffActive(target.id, true);
+    });
+  }
+  if ($("stSameSuggestBtn")) {
+    $("stSameSuggestBtn").addEventListener("click", () => {
+      const target = sameNameBoxTarget;
+      if (!target) return;
+      if ($("stNewName")) {
+        $("stNewName").value = target.suggested;
+        $("stNewName").focus();
+      }
+      hideStaffSameNameBox();
+    });
+  }
+  if ($("stSameCancelBtn")) $("stSameCancelBtn").addEventListener("click", hideStaffSameNameBox);
+  if ($("stNewName")) $("stNewName").addEventListener("input", hideStaffSameNameBox);
+  if ($("stNewFather")) {
+    $("stNewFather").addEventListener("input", () => {
+      if (!sameNameBoxTarget || !$("stSameNameBox") || $("stSameNameBox").hidden) return;
+      const fat = cleanDoorFather($("stNewFather").value);
+      const suggested = suggestDistinctDoorName(sameNameBoxTarget.name, fat);
+      sameNameBoxTarget.fatherName = fat;
+      sameNameBoxTarget.suggested = suggested;
+      $("stSameSuggestBtn").textContent = `Different person: use "${suggested}"`;
+      const isBlocked = !!sameNameBoxTarget.rejected;
+      const isOff = !isBlocked && !sameNameBoxTarget.active;
+      $("stSameNameSub").textContent = isBlocked
+        ? `Use a distinct name such as "${suggested}" for a different person.`
+        : (isOff
+          ? `Switch them back on instead of adding a duplicate, or add a different person as "${suggested}".`
+          : `Open their record in Enrol to update face or PIN, or add a different person as "${suggested}".`);
+    });
+  }
   if ($("stAdd")) {
-    const submitNewStaff = async () => { const st = await addLocalStaff($("stNewName").value); if (st) $("stNewName").value = ""; };
+    const submitNewStaff = async () => {
+      const st = await addLocalStaff($("stNewName").value, $("stNewFather") ? $("stNewFather").value : "");
+      if (st) {
+        $("stNewName").value = "";
+        if ($("stNewFather")) $("stNewFather").value = "";
+      }
+    };
     $("stAdd").addEventListener("click", submitNewStaff);
     $("stNewName").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); submitNewStaff(); } });
+    if ($("stNewFather")) $("stNewFather").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); submitNewStaff(); } });
   }
 
   // ----- log & shift pairing -----
@@ -1837,16 +2046,19 @@
   $("logManual").addEventListener("click", () => { state.manualStaff = null; $("mnIn").disabled = $("mnOut").disabled = true; renderManualList(""); $("manual").classList.add("open"); });
   function renderManualList(q) {
     const el = $("mnList");
-    el.innerHTML = staffMatches(q).map(s => `<div data-id="${esc(s.id)}" class="${s.id === state.manualStaff ? "sel" : ""}">${esc(s.name)}</div>`).join("");
+    el.innerHTML = staffMatches(q).map(s => `<div data-id="${esc(s.id)}" class="${s.id === state.manualStaff ? "sel" : ""}"><div>${esc(s.name)}</div>${s.fatherName ? `<small class="muted">Father: ${esc(s.fatherName)}</small>` : ""}</div>`).join("");
     el.querySelectorAll("div[data-id]").forEach(d => d.addEventListener("click", () => { state.manualStaff = d.dataset.id; $("mnIn").disabled = $("mnOut").disabled = false; renderManualList($("mnSearch").value); }));
   }
   $("mnSearch").addEventListener("input", e => renderManualList(e.target.value));
   $("mnCancel").addEventListener("click", () => $("manual").classList.remove("open"));
   async function manualPunch(direction) {
     if (!state.manualStaff) return;
-    // the list only offers active people; a person switched off after being picked is refused too
+    // the list only offers active people; a person switched off or blocked after being picked is refused too
     const who = state.staff.get(state.manualStaff);
-    if (!who || who.active === false) { toast("This person is switched off. Switch them on in the Staff tab first.", true, 4500); return; }
+    if (!who || who.active === false || who.rejected) {
+      toast(who && who.rejected ? "This person is blocked (same-name conflict on server)." : "This person is switched off. Switch them on in the Staff tab first.", true, 4500);
+      return;
+    }
     const p = await punch(state.manualStaff, "manual", null, null, direction, "manager entry");
     clearTimeout(state.cardTimer); $("card").className = "card hidden"; state.busy = true;   // stay in manager
     $("manual").classList.remove("open");
@@ -1861,11 +2073,12 @@
     const sel = $("setSite");
     sel.innerHTML = Object.entries(C.sites).map(([k, v]) => `<option value="${k}">${esc(v.name)}</option>`).join("");
     sel.value = state.site;
-    $("setDevice").value = await DBX.getMeta("device", "");
+    $("setDevice").value = state.device || "";
     $("setThreshold").value = state.threshold;
     $("setLive").checked = state.liveness;
     if ($("setRedacted")) $("setRedacted").checked = state.redactedMode;
     if ($("setSound")) $("setSound").checked = state.sound;
+    $("setDevice").value = await DBX.getMeta("device", "");
     const pending = await DBX.unsyncedCount();
     const l = Sync.last;
     const hasKey = !!(await DBX.getMeta("apiKey", ""));
@@ -2148,20 +2361,30 @@
   }
   if ($("syncPill")) $("syncPill").addEventListener("click", async () => { toast("Syncing with server…"); const r = await Sync.run("manual"); toast(r.msg, r.ok === false); });
   Sync.onChange(async () => {
-    if (state.redactedMode) await loadData();
-    else {
-      // a sync clears the queued flags (pending, activeSet) on staff rows: clear them on the in-memory
-      // copies too, so a later save of one of them does not queue a stale switch again
-      try {
-        (await DBX.allStaff()).forEach(r => {
-          const m = state.staff.get(r.id);
-          if (!m) return;
-          if (r.pending !== 1) delete m.pending;
-          if (r.activeSet !== true) delete m.activeSet;
-        });
-      } catch (e) { /* keep what we have */ }
+    await loadData();
+    const curEnrol = state.enrol && state.enrol.staffId ? state.staff.get(state.enrol.staffId) : null;
+    if (state.enrol && state.enrol.staffId && (!curEnrol || curEnrol.active === false || curEnrol.rejected)) {
+      state.enrol = { staffId: null, samples: [], pin: null };
+      renderSamples();
+    }
+    const curManual = state.manualStaff ? state.staff.get(state.manualStaff) : null;
+    if (state.manualStaff && (!curManual || curManual.active === false || curManual.rejected)) {
+      state.manualStaff = null;
+      if ($("mnIn")) $("mnIn").disabled = true;
+      if ($("mnOut")) $("mnOut").disabled = true;
+    }
+    const curStreak = state.streak && state.streak.staffId ? state.staff.get(state.streak.staffId) : null;
+    if (state.streak && state.streak.staffId && (!curStreak || curStreak.active === false || curStreak.rejected)) {
+      resetStreak();
+    }
+    const curLive = state.live && state.live.staffId ? state.staff.get(state.live.staffId) : null;
+    if (state.live && state.live.staffId && (!curLive || curLive.active === false || curLive.rejected)) {
+      state.live = null;
     }
     updateSyncDot();
+    renderStaff();
+    renderEnrolList($("enSearch") ? $("enSearch").value : "");
+    if ($("manual") && $("manual").classList.contains("open")) renderManualList($("mnSearch") ? $("mnSearch").value : "");
     if (state.mgrOpen) renderSettings();
   });
 
@@ -2236,6 +2459,8 @@
       seedStaff: async list => { await DBX.replaceStaff(list); await loadData(); },
       addLocalStaff,
       setStaffActive,
+      showTab,
+      suggestDistinctDoorName,
       applyKeyPayload, openKeyScanner, closeKeyScanner, keyScan,
       migrate,
       renderLists: () => { renderStaff(); renderEnrolList(""); renderManualList(""); },

@@ -120,7 +120,7 @@ async function waitFor(page, fn, arg, timeout) {
   // ---- mock API (what the Power Automate flow / ISABI Edge endpoint will do) ----
   // v0.6.0: staffActive = id -> false for a person switched off (the last switch to arrive stands),
   // staffSeen = every staff item a sync carried, rosterBodies = every roster request, validKeys = station keys accepted.
-  const server = { punches: new Map(), faces: new Map(), calls: [], delayMs: 0, disableVerify: false, staffAdded: new Map(), rejectStaff: false, rejectPunchIds: new Set(),
+  const server = { punches: new Map(), faces: new Map(), facesSeen: [], calls: [], delayMs: 0, disableVerify: false, staffAdded: new Map(), rejectStaff: false, rejectStaffSameName: false, rejectPunchIds: new Set(),
     staffActive: new Map(), staffSeen: [], rosterBodies: [], validKeys: new Set(["k"]), rosterDelayMs: 0 };
   const roster = [
     { id: "11111111-1111-1111-1111-111111111111", name: "Alice A", officialName: "Alice Abbas" },
@@ -178,6 +178,36 @@ async function waitFor(page, fn, arg, timeout) {
     }
     if (body.op === "sync") {
       (body.staff || []).forEach(s => server.staffSeen.push(s));
+      (body.faces || []).forEach(f => server.facesSeen.push(f));
+      if (typeof server.customSyncOnce === "function") {
+        const fn = server.customSyncOnce;
+        server.customSyncOnce = null;
+        return route.fulfill({ contentType: "application/json", body: JSON.stringify(fn(body)) });
+      }
+      if (server.rejectStaffSameName) {
+        const rejStaff = (body.staff || []).map(s => ({
+          id: s.id,
+          staffId: s.id,
+          name: s.name,
+          fatherName: s.fatherName || "",
+          reason: "same_name_conflict",
+          existingName: s.name,
+          existingActive: true,
+          suggestedName: s.fatherName ? `${s.name} (${s.fatherName})` : `${s.name} (2)`,
+        }));
+        const rejSet = new Set(rejStaff.map(r => r.id));
+        const rejFaces = (body.faces || []).filter(f => rejSet.has(f.staffId)).map(f => f.id);
+        const rejPunches = (body.punches || []).filter(p => rejSet.has(p.staffId)).map(p => p.id);
+        return route.fulfill({ contentType: "application/json", body: JSON.stringify({
+          ok: true,
+          punches: (body.punches || []).filter(p => !rejSet.has(p.staffId)).map(p => p.id),
+          rejectedPunches: rejPunches,
+          faces: (body.faces || []).filter(f => !rejSet.has(f.staffId)).map(f => f.id),
+          rejectedFaces: rejFaces,
+          staff: [],
+          rejectedStaff: rejStaff,
+        }) });
+      }
       if (!server.rejectStaff) (body.staff || []).forEach(s => {
         server.staffAdded.set(s.id, { id: s.id, name: s.name, officialName: s.officialName || "" });
         if (typeof s.active === "boolean") server.staffActive.set(s.id, s.active);   // absent = left as it is
@@ -1753,11 +1783,340 @@ async function waitFor(page, fn, arg, timeout) {
     migOptOut.liveness === false && migOptOut.migrated === true && migOptOut.chk === false,
     { migUpgraded, migOptOut });
 
+  // 24. v0.8.0 Add staff same-name guard, Father's name & rejectedStaff sync
+  {
+    const beforeIds = await page.evaluate(async () => (await ATT_TEST.db.allStaff()).map(s => s.id));
+    await page.evaluate(async () => {
+      ATT_TEST.openManager();
+      ATT_TEST.showTab("staff");
+      await new Promise(r => setTimeout(r, 80));
+      document.querySelector("#stNewName").value = "Karim Door Test";
+      document.querySelector("#stNewFather").value = "Hassan";
+      document.querySelector("#stAdd").click();
+      for (let i = 0; i < 30; i++) {
+        if ((await ATT_TEST.db.allStaff()).some(s => s.name === "Karim Door Test")) break;
+        await new Promise(r => setTimeout(r, 50));
+      }
+    });
+    const addedUi = await page.evaluate(async () => {
+      const list = await ATT_TEST.db.allStaff();
+      const row = list.find(s => s.name === "Karim Door Test");
+      document.querySelector("#stSearch").value = "Hassan";
+      document.querySelector("#stSearch").dispatchEvent(new Event("input"));
+      await new Promise(r => setTimeout(r, 40));
+      const htmlByFather = document.querySelector("#stTable tbody").textContent || "";
+      document.querySelector("#stSearch").value = "";
+      document.querySelector("#stSearch").dispatchEvent(new Event("input"));
+      await new Promise(r => setTimeout(r, 40));
+      return { row, hasFatherRender: htmlByFather.includes("Father: Hassan") && htmlByFather.includes("Karim Door Test") };
+    });
+    check("24a. v0.8.0 Add staff stores Father's name, renders subtitle and searches by father",
+      Boolean(addedUi.row && addedUi.row.fatherName === "Hassan" && addedUi.hasFatherRender), addedUi);
+
+    // Active duplicate name shows #stSameNameBox with Open in Enrol & Different person suggested name (with father)
+    const activeClash = await page.evaluate(async () => {
+      const beforeCount = (await ATT_TEST.db.allStaff()).length;
+      document.querySelector("#stNewName").value = "karim  door test";
+      document.querySelector("#stNewFather").value = "Hussein";
+      document.querySelector("#stAdd").click();
+      await new Promise(r => setTimeout(r, 100));
+      const box = document.querySelector("#stSameNameBox");
+      const openBtn = document.querySelector("#stSameOpenBtn");
+      const enBtn = document.querySelector("#stSameEnableBtn");
+      const sugBtn = document.querySelector("#stSameSuggestBtn");
+      const res = {
+        beforeCount,
+        afterCount: (await ATT_TEST.db.allStaff()).length,
+        boxShown: Boolean(box && !box.hidden),
+        openShown: Boolean(openBtn && !openBtn.hidden),
+        enableHidden: Boolean(enBtn && enBtn.hidden),
+        suggestText: sugBtn ? sugBtn.textContent.trim() : "",
+      };
+      if (sugBtn) sugBtn.click();
+      await new Promise(r => setTimeout(r, 50));
+      res.filledName = document.querySelector("#stNewName").value;
+      res.boxHiddenAfterSug = Boolean(box && box.hidden);
+      document.querySelector("#stAdd").click();
+      for (let i = 0; i < 30; i++) {
+        if ((await ATT_TEST.db.allStaff()).some(s => s.name === "karim door test (Hussein)")) break;
+        await new Promise(r => setTimeout(r, 50));
+      }
+      res.secondAdded = (await ATT_TEST.db.allStaff()).some(s => s.name === "karim door test (Hussein)" && s.fatherName === "Hussein");
+      // Open in Enrol from active clash
+      document.querySelector("#stNewName").value = "Karim Door Test";
+      document.querySelector("#stAdd").click();
+      await new Promise(r => setTimeout(r, 100));
+      if (openBtn) openBtn.click();
+      await new Promise(r => setTimeout(r, 80));
+      res.openedEnrolName = document.querySelector("#enWho") ? document.querySelector("#enWho").textContent : "";
+      ATT_TEST.showTab("staff");
+      await new Promise(r => setTimeout(r, 60));
+      return res;
+    });
+    check("24b. Active same-name clash blocks duplicate, offers Open in Enrol and Different person 'Name (Father)'",
+      activeClash.afterCount === activeClash.beforeCount && activeClash.boxShown && activeClash.openShown
+      && activeClash.enableHidden && activeClash.suggestText.includes("karim door test (Hussein)")
+      && activeClash.filledName === "karim door test (Hussein)" && activeClash.boxHiddenAfterSug
+      && activeClash.secondAdded && activeClash.openedEnrolName.includes("Karim Door Test"),
+      activeClash);
+
+    // Switched-off person clash shows Switch back on and re-enables existing record
+    const offClash = await page.evaluate(async () => {
+      const kRow = (await ATT_TEST.db.allStaff()).find(s => s.name === "Karim Door Test");
+      await ATT_TEST.setStaffActive(kRow.id, false);
+      const countWhileOff = (await ATT_TEST.db.allStaff()).length;
+      document.querySelector("#stNewName").value = "Karim Door Test";
+      document.querySelector("#stAdd").click();
+      await new Promise(r => setTimeout(r, 100));
+      const box = document.querySelector("#stSameNameBox");
+      const openBtn = document.querySelector("#stSameOpenBtn");
+      const enBtn = document.querySelector("#stSameEnableBtn");
+      const shown = Boolean(box && !box.hidden && openBtn && openBtn.hidden && enBtn && !enBtn.hidden);
+      if (enBtn) enBtn.click();
+      for (let i = 0; i < 30; i++) {
+        const cur = (await ATT_TEST.db.allStaff()).find(s => s.id === kRow.id);
+        if (cur && cur.active === true) break;
+        await new Promise(r => setTimeout(r, 50));
+      }
+      const after = (await ATT_TEST.db.allStaff()).find(s => s.id === kRow.id);
+      return { shown, countSame: (await ATT_TEST.db.allStaff()).length === countWhileOff, reEnabled: Boolean(after && after.active === true) };
+    });
+    check("24c. Switched-off same-name clash shows Switch back on and re-enables without duplicating",
+      offClash.shown && offClash.countSame && offClash.reEnabled, offClash);
+
+    // Flush earlier section 24 changes first so only the conflict probe row is pending, then exercise real Sync.run
+    await page.evaluate(async () => { await ATT_TEST.sync.run("flush-24"); });
+    server.staffAdded.clear();
+    server.faces.clear();
+    const prepRej = await page.evaluate(async () => {
+      const id = "loc-rej-smoke-1";
+      await ATT_TEST.db.saveStaff({ id, name: "Blocked By Server", fatherName: "Sami", active: true, pending: 1, srev: 0 });
+      await ATT_TEST.db.saveFace({ id: id + ":1", staffId: id, staffName: "Blocked By Server", sample: 1, d: new Array(128).fill(0.01), synced: 0, ts: new Date().toISOString() });
+      return { unsS: (await ATT_TEST.db.unsyncedStaff()).length, unsF: (await ATT_TEST.db.unsyncedFaces()).length };
+    });
+    check("24d-prep test row and face queued locally before sync", prepRej.unsS === 1 && prepRej.unsF === 1, prepRej);
+
+    server.rejectStaffSameName = true;
+    let rejSyncState = null;
+    try {
+      syncRes = await page.evaluate(async () => {
+        const res = await ATT_TEST.sync.run("test-reject");
+        await new Promise(r => setTimeout(r, 80));
+        return res;
+      });
+    } finally {
+      server.rejectStaffSameName = false;
+    }
+
+    const rejVerified = await page.evaluate(async () => {
+      const row = (await ATT_TEST.db.allStaff()).find(s => s.id === "loc-rej-smoke-1");
+      const memRow = ATT_TEST.state.staff.get("loc-rej-smoke-1");
+      const faceRow = (await ATT_TEST.db.allFaces()).find(f => f.id === "loc-rej-smoke-1:1");
+      const unsS = (await ATT_TEST.db.unsyncedStaff()).length;
+      const unsF = (await ATT_TEST.db.unsyncedFaces()).length;
+      const tblHtml = document.querySelector("#stTable tbody").innerHTML || "";
+      const enHtml = document.querySelector("#enList").innerHTML || "";
+      document.querySelector("#logManual").click();
+      await new Promise(r => setTimeout(r, 40));
+      const mnHtml = document.querySelector("#mnList").innerHTML || "";
+      document.querySelector("#mnCancel").click();
+      const reactRes = await ATT_TEST.setStaffActive("loc-rej-smoke-1", true);
+      ATT_TEST.selectEnrol("loc-rej-smoke-1");
+      const selEnrolId = ATT_TEST.state.enrol.staffId;
+      const dupRejAdd = await ATT_TEST.addLocalStaff("Blocked By Server");
+      const box = document.querySelector("#stSameNameBox");
+      const blockedBoxOk = Boolean(
+        box && !box.hidden
+        && document.querySelector("#stSameOpenBtn").hidden
+        && document.querySelector("#stSameEnableBtn").hidden
+      );
+      if (document.querySelector("#stSameCancelBtn")) document.querySelector("#stSameCancelBtn").click();
+      return {
+        row, memRow, faceRow, unsS, unsF,
+        badge: tblHtml.includes("sync blocked") && tblHtml.includes(">blocked<"),
+        hasRecoverBtns: tblHtml.includes('data-rej-use="loc-rej-smoke-1"') && tblHtml.includes('data-rej-del="loc-rej-smoke-1"'),
+        noActionBtns: !tblHtml.includes('data-on="loc-rej-smoke-1"') && !tblHtml.includes('data-off="loc-rej-smoke-1"') && !tblHtml.includes('data-en="loc-rej-smoke-1"'),
+        notInLists: !enHtml.includes('data-id="loc-rej-smoke-1"') && !mnHtml.includes('data-id="loc-rej-smoke-1"'),
+        reactivateRefused: reactRes === null,
+        selectEnrolRefused: selEnrolId !== "loc-rej-smoke-1",
+        dupRejRefused: dupRejAdd === null && blockedBoxOk,
+      };
+    });
+    const sentRejFace = server.facesSeen.find(f => f.id === "loc-rej-smoke-1:1");
+    check("24d. real Sync.run receiving rejectedStaff updates in-memory state/DOM via Sync.onChange without manual reload, stops retry queues, offers recovery actions, and sends fatherName on faces",
+      syncRes && syncRes.ok === false && String(syncRes.msg || "").includes("Blocked By Server (Sami)")
+      && sentRejFace && sentRejFace.fatherName === "Sami"
+      && rejVerified.unsS === 0 && rejVerified.unsF === 0 && rejVerified.badge && rejVerified.hasRecoverBtns
+      && rejVerified.noActionBtns && rejVerified.notInLists
+      && rejVerified.reactivateRefused && rejVerified.selectEnrolRefused && rejVerified.dupRejRefused
+      && rejVerified.memRow && rejVerified.memRow.rejected === true && rejVerified.memRow.active === false
+      && rejVerified.row && rejVerified.row.rejected === true && rejVerified.row.active === false
+      && rejVerified.row.rejectReason === "same_name_conflict"
+      && rejVerified.row.rejectSuggestedName === "Blocked By Server (Sami)"
+      && rejVerified.faceRow && rejVerified.faceRow.synced === 1 && rejVerified.faceRow.rejected === true,
+      { syncRes, sentRejFace, rejVerified });
+
+    // 24e. Use suggested renames + unblocks rejected row and re-syncs cleanly; Remove deletes another rejected row + faces; DBX.replaceStaff clears rejected on roster recovery
+    const recoverRes = await page.evaluate(async () => {
+      document.querySelector('button[data-rej-use="loc-rej-smoke-1"]').click();
+      await new Promise(r => setTimeout(r, 120));
+      const syncAfterUse = await ATT_TEST.sync.run("after-use-suggested");
+      await new Promise(r => setTimeout(r, 60));
+      const afterUseRow = (await ATT_TEST.db.allStaff()).find(s => s.id === "loc-rej-smoke-1");
+      const afterUseFace = (await ATT_TEST.db.allFaces()).find(f => f.id === "loc-rej-smoke-1:1");
+
+      // Second rejected row deleted with Remove
+      await ATT_TEST.db.saveStaff({ id: "loc-rej-del-1", name: "Remove Me Rej", fatherName: "Fadi", active: false, rejected: true, rejectReason: "same_name_conflict", rejectSuggestedName: "Remove Me Rej (Fadi)", srev: 0 });
+      await ATT_TEST.db.saveFace({ id: "loc-rej-del-1:1", staffId: "loc-rej-del-1", staffName: "Remove Me Rej", sample: 1, d: new Array(128).fill(0.02), synced: 1, rejected: true, ts: new Date().toISOString() });
+      await ATT_TEST.loadData();
+      ATT_TEST.renderLists();
+      await new Promise(r => setTimeout(r, 40));
+      document.querySelector('button[data-rej-del="loc-rej-del-1"]').click();
+      await new Promise(r => setTimeout(r, 100));
+      const delRowGone = !(await ATT_TEST.db.allStaff()).some(s => s.id === "loc-rej-del-1");
+      const delFaceGone = !(await ATT_TEST.db.allFaces()).some(f => f.id === "loc-rej-del-1:1");
+
+      // DBX.replaceStaff clears stale rejected flag when server roster restores the person
+      await ATT_TEST.db.saveStaff({ id: "loc-rej-restored", name: "Restored By Roster", active: false, rejected: true, rejectReason: "same_name_conflict", rejectSuggestedName: "Restored By Roster (2)", rejectExistingName: "Restored By Roster", rejectExistingActive: true, srev: 0 });
+      const prevRows = (await ATT_TEST.db.allStaff()).map(s => ({ id: s.id, name: s.name, fatherName: s.fatherName || "", active: s.active !== false }));
+      const mergedList = prevRows.filter(s => s.id !== "loc-rej-restored").concat([{ id: "loc-rej-restored", name: "Restored By Roster", active: true }]);
+      await ATT_TEST.db.replaceStaff(mergedList, {});
+      const restoredRow = (await ATT_TEST.db.allStaff()).find(s => s.id === "loc-rej-restored");
+
+      return { syncAfterUse, afterUseRow, afterUseFace, delRowGone, delFaceGone, restoredRow };
+    });
+    check("24e. Use suggested unblocks & syncs renamed person; Remove deletes rejected row & faces; replaceStaff clears rejected on roster restore",
+      recoverRes.syncAfterUse && recoverRes.syncAfterUse.ok === true
+      && recoverRes.afterUseRow && recoverRes.afterUseRow.name === "Blocked By Server (Sami)"
+      && recoverRes.afterUseRow.active === true && !recoverRes.afterUseRow.rejected && recoverRes.afterUseRow.pending !== 1
+      && recoverRes.afterUseFace && recoverRes.afterUseFace.staffName === "Blocked By Server (Sami)" && !recoverRes.afterUseFace.rejected
+      && recoverRes.delRowGone && recoverRes.delFaceGone
+      && recoverRes.restoredRow && recoverRes.restoredRow.active === true && !recoverRes.restoredRow.rejected && !recoverRes.restoredRow.rejectReason,
+      recoverRes);
+
+    // 24f. Previously synced staff row (srev=1) returned in rejectedStaff + mixed rejectedPunches (same-name conflict vs foreign site)
+    await page.evaluate(async () => {
+      await ATT_TEST.db.saveStaff({ id: "loc-rej-synced-1", name: "Synced Rej Person", fatherName: "Karim", active: true, pending: 0, srev: 1 });
+      await ATT_TEST.loadData();
+      const mkP = (id, sid, name, ts) => ({
+        id, staffId: sid, staffName: name, ts, tzOffsetMin: 0, day: ts.slice(0, 10),
+        direction: "in", method: "manual", confidence: null, snapshot: "", note: "", synced: 0, rev: 0
+      });
+      await ATT_TEST.db.savePunch(mkP("p-rej-s1", "loc-rej-synced-1", "Synced Rej Person", "2026-11-14T08:00:00.000Z"));
+      await ATT_TEST.db.savePunch(mkP("p-rej-other-1", "loc-foreign-other", "Other Person", "2026-11-14T08:01:00.000Z"));
+    });
+    server.customSyncOnce = body => ({
+      ok: true,
+      punches: [],
+      rejectedPunches: ["p-rej-s1", "p-rej-other-1"],
+      faces: [],
+      staff: [],
+      rejectedStaff: [{
+        id: "loc-rej-synced-1",
+        staffId: "loc-rej-synced-1",
+        name: "Synced Rej Person",
+        fatherName: "Karim",
+        reason: "same_name_conflict",
+        existingName: "Synced Rej Person",
+        existingActive: true,
+        suggestedName: "Synced Rej Person (Karim)",
+      }],
+    });
+    const res24f = await page.evaluate(async () => {
+      const syncOut = await ATT_TEST.sync.run("test-24f");
+      await new Promise(r => setTimeout(r, 80));
+      const row = await ATT_TEST.db.getStaff("loc-rej-synced-1");
+      const mem = ATT_TEST.state.staff.get("loc-rej-synced-1") || {};
+      const pSame = await ATT_TEST.db.getPunch("p-rej-s1");
+      const pForeign = await ATT_TEST.db.getPunch("p-rej-other-1");
+      return {
+        syncOut,
+        row,
+        memRejected: mem.rejected === true,
+        pSame: pSame ? { synced: pSame.synced, parked: pSame.parked } : null,
+        pForeign: pForeign ? { synced: pForeign.synced, parked: pForeign.parked } : null,
+        unsyncedLeft: await ATT_TEST.db.unsyncedCount(),
+      };
+    });
+    check("24f. Previously synced staff (srev=1) returned in rejectedStaff is marked rejected and mixed rejectedPunches split same-name vs foreign-site park reasons",
+      res24f.row && res24f.row.rejected === true && res24f.row.active === false
+      && res24f.row.rejectSuggestedName === "Synced Rej Person (Karim)" && res24f.memRejected
+      && res24f.pSame && res24f.pSame.synced === 1 && res24f.pSame.parked === "blocked by server (same-name conflict)"
+      && res24f.pForeign && res24f.pForeign.synced === 1 && res24f.pForeign.parked === "it belongs to another site"
+      && res24f.unsyncedLeft === 0,
+      res24f);
+
+    // 24g. Use suggested on loc-rej-synced-1 un-parks & syncs same-name-blocked punch to server while leaving foreign-site parked punch alone
+    const serverPBefore24g = server.punches.has("p-rej-s1");
+    const res24g = await page.evaluate(async () => {
+      await ATT_TEST.loadData();
+      ATT_TEST.renderLists();
+      await new Promise(r => setTimeout(r, 40));
+      document.querySelector('button[data-rej-use="loc-rej-synced-1"]').click();
+      await new Promise(r => setTimeout(r, 180));
+      const syncOut = await ATT_TEST.sync.run("test-24g");
+      await new Promise(r => setTimeout(r, 80));
+      const pAfterSync = await ATT_TEST.db.getPunch("p-rej-s1");
+      const pForeignAfter = await ATT_TEST.db.getPunch("p-rej-other-1");
+      return {
+        syncOut,
+        pAfterSync: pAfterSync ? { synced: pAfterSync.synced, parked: pAfterSync.parked, staffName: pAfterSync.staffName, note: pAfterSync.note } : null,
+        pForeignAfter: pForeignAfter ? { synced: pForeignAfter.synced, parked: pForeignAfter.parked } : null,
+        unsyncedLeft: await ATT_TEST.db.unsyncedCount(),
+      };
+    });
+    const serverPAfter24g = server.punches.get("p-rej-s1") || null;
+    const serverForeignAfter24g = server.punches.get("p-rej-other-1") || null;
+    server.punches.delete("p-rej-s1");
+    server.staffAdded.delete("loc-rej-synced-1");
+    server.staffActive.delete("loc-rej-synced-1");
+    check("24g. Use suggested un-parks and syncs same-name-blocked punch to server with updated name while preserving foreign-site parked punch",
+      !serverPBefore24g
+      && serverPAfter24g && serverPAfter24g.staffId === "loc-rej-synced-1" && serverPAfter24g.staffName === "Synced Rej Person (Karim)"
+      && !serverForeignAfter24g
+      && res24g.syncOut && res24g.syncOut.ok === true
+      && res24g.pAfterSync && res24g.pAfterSync.synced === 1 && !res24g.pAfterSync.parked
+      && res24g.pAfterSync.staffName === "Synced Rej Person (Karim)" && res24g.pAfterSync.note === ""
+      && res24g.pForeignAfter && res24g.pForeignAfter.synced === 1 && res24g.pForeignAfter.parked === "it belongs to another site"
+      && res24g.unsyncedLeft === 0,
+      { serverPBefore24g, serverPAfter24g, serverForeignAfter24g, res24g });
+
+    // Clean up section 24 test rows from IndexedDB and clear leftover pending flag so leftover check remains 0
+    await page.evaluate(async prevIds => {
+      const keep = new Set(prevIds);
+      const db = await new Promise((resolve, reject) => {
+        const r = indexedDB.open("bhfatt");
+        r.onsuccess = () => resolve(r.result);
+        r.onerror = () => reject(r.error);
+      });
+      await new Promise((resolve, reject) => {
+        const t = db.transaction(["staff", "faces", "punches"], "readwrite");
+        const ss = t.objectStore("staff");
+        const fs = t.objectStore("faces");
+        const ps = t.objectStore("punches");
+        const gs = ss.getAll();
+        gs.onsuccess = () => {
+          (gs.result || []).forEach(s => { if (!keep.has(s.id)) ss.delete(s.id); });
+        };
+        const gf = fs.getAll();
+        gf.onsuccess = () => {
+          (gf.result || []).forEach(f => { if (String(f.staffId || "").startsWith("loc-rej-")) fs.delete(f.id); });
+        };
+        ps.delete("p-rej-s1");
+        ps.delete("p-rej-other-1");
+        t.oncomplete = () => { db.close(); resolve(); };
+        t.onerror = () => reject(t.error);
+      });
+      await ATT_TEST.loadData();
+      ATT_TEST.closeManager();
+    }, beforeIds);
+  }
+
   const leftover = await page.evaluate(async () => ({
     staff: (await ATT_TEST.db.unsyncedStaff()).length, punches: await ATT_TEST.db.unsyncedCount(), faces: (await ATT_TEST.db.unsyncedFaces()).length,
     key: await ATT_TEST.db.getMeta("apiKey", ""), version: ATT_CONFIG.version,
   }));
-  check("nothing is left queued and the app reports version 0.7.0", leftover.staff === 0 && leftover.punches === 0 && leftover.faces === 0 && leftover.key === "k" && leftover.version === "0.7.0", leftover);
+  check("nothing is left queued and the app reports version 0.8.0", leftover.staff === 0 && leftover.punches === 0 && leftover.faces === 0 && leftover.key === "k" && leftover.version === "0.8.0", leftover);
 
   check("no page errors", errors.length === 0, errors);
   console.log(`\n${pass} passed, ${fail} failed`);

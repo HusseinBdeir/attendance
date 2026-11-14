@@ -8,10 +8,10 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Attendance">
-<link rel="manifest" href="manifest.webmanifest?v=0.7.0">
-<link rel="icon" type="image/svg+xml" href="icon.svg?v=0.7.0">
-<link rel="apple-touch-icon" href="icon-180.png?v=0.7.0">
-<link rel="stylesheet" href="css/att.css?v=0.7.0">
+<link rel="manifest" href="manifest.webmanifest?v=0.8.0">
+<link rel="icon" type="image/svg+xml" href="icon.svg?v=0.8.0">
+<link rel="apple-touch-icon" href="icon-180.png?v=0.8.0">
+<link rel="stylesheet" href="css/att.css?v=0.8.0">
 </head>
 <body class="loading">
 
@@ -251,8 +251,22 @@
       <div class="toolbarRight">
         <span id="stInfo" class="muted"></span>
         <input id="stNewName" type="text" placeholder="New staff name" autocomplete="off" maxlength="80" class="toolbarSearch">
+        <input id="stNewFather" type="text" placeholder="Father's name (optional)" autocomplete="off" maxlength="60" class="toolbarSearch toolbarSearchSm">
         <button id="stAdd" class="btn">Add staff</button>
         <button id="stRefresh" class="btn primary">Refresh roster from server</button>
+      </div>
+    </div>
+
+    <div id="stSameNameBox" class="sameNameBanner" hidden>
+      <div class="sameNameBannerText">
+        <strong id="stSameNameTitle"></strong>
+        <div id="stSameNameSub" class="muted"></div>
+      </div>
+      <div class="sameNameBannerActions">
+        <button id="stSameOpenBtn" class="btn small primary" type="button" hidden>Open in Enrol</button>
+        <button id="stSameEnableBtn" class="btn small primary" type="button" hidden>Switch back on</button>
+        <button id="stSameSuggestBtn" class="btn small" type="button"></button>
+        <button id="stSameCancelBtn" class="btn small ghost" type="button">Cancel</button>
       </div>
     </div>
 
@@ -435,11 +449,11 @@
 <canvas id="snap" hidden></canvas>
 
 <script src="vendor/face-api.js"></script>
-<script src="js/config.js?v=0.7.0"></script>
-<script src="js/endpoints.js?v=0.7.0"></script>
-<script src="js/db.js?v=0.7.0"></script>
-<script src="js/face.js?v=0.7.0"></script>
-<script src="js/sync.js?v=0.7.0"></script>
-<script src="js/app.js?v=0.7.0"></script>
+<script src="js/config.js?v=0.8.0"></script>
+<script src="js/endpoints.js?v=0.8.0"></script>
+<script src="js/db.js?v=0.8.0"></script>
+<script src="js/face.js?v=0.8.0"></script>
+<script src="js/sync.js?v=0.8.0"></script>
+<script src="js/app.js?v=0.8.0"></script>
 </body>
 </html>

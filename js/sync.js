@@ -85,13 +85,15 @@ const Sync = (() => {
     const faces = await DBX.unsyncedFaces(ATT_CONFIG.sync.batchFaces);
     const staffNew = await DBX.unsyncedStaff(50);
     if (!punches.length && !faces.length && !staffNew.length) return null;
+    const staffAll = typeof DBX.allStaff === "function" ? await DBX.allStaff() : [];
+    const staffFatherById = new Map(staffAll.map(s => [s.id, s.fatherName || ""]));
     const redactedBefore = !!(await DBX.getMeta("redactedMode", false));
     const res = await post({
       op: "sync",
       // staff added on this tablet go first so their enrolments and punches have a name on the server
       // `active` goes out only for a switch made at the door (activeSet), never for a person merely added
       staff: staffNew.map(s => Object.assign(
-        { id: s.id, name: s.name, officialName: s.officialName || "" },
+        { id: s.id, name: s.name, officialName: s.officialName || "", fatherName: s.fatherName || "" },
         s.pinhash ? { pinhash: s.pinhash } : {},
         s.activeSet === true ? { active: s.active !== false } : {}
       )),
@@ -101,28 +103,66 @@ const Sync = (() => {
         snapshot: p.snapshot || "", note: p.note || "",
       })),
       faces: faces.map(f => ({
-        id: f.id, staffId: f.staffId, staffName: (f.staffName || ""), sample: f.sample,
-        descriptor: f.d || [], consentAt: f.consentAt || "",
+        id: f.id, staffId: f.staffId, staffName: (f.staffName || ""),
+        fatherName: (f.fatherName || f.father_name || staffFatherById.get(f.staffId) || ""),
+        sample: f.sample, descriptor: f.d || [], consentAt: f.consentAt || "",
         pinhash: f.pinhash || "", ts: f.ts,
       })),
     });
     const redactedNow = redactedBefore || !!(await DBX.getMeta("redactedMode", false));
     const okP = (res.punches || []).filter(id => punches.some(p => p.id === id));
     const badP = (res.rejectedPunches || []).filter(id => punches.some(p => p.id === id));
-    if (badP.length) await DBX.parkPunches(badP, "it belongs to another site");
-    const okF = (res.faces || []).filter(id => faces.some(f => f.id === id));
+    const badF = Array.isArray(res.rejectedFaces)
+      ? res.rejectedFaces.filter(id => faces.some(f => f.id === id))
+      : [];
     const okS = (res.staff || []).filter(id => staffNew.some(s => s.id === id));
+    const knownStaffIds = new Set([
+      ...staffAll.map(s => s && s.id),
+      ...staffNew.map(s => s && s.id),
+      ...faces.map(f => f && f.staffId),
+      ...punches.map(p => p && p.staffId),
+    ].filter(Boolean));
+    const badS = Array.isArray(res.rejectedStaff)
+      ? res.rejectedStaff.filter(item => {
+          const rid = typeof item === "string" ? item : (item && (item.id || item.staffId));
+          return rid && knownStaffIds.has(rid);
+        })
+      : [];
+    const rejectedStaffIds = new Set(badS.map(item => typeof item === "string" ? item : (item && (item.id || item.staffId))).filter(Boolean));
+    if (badP.length) {
+      const badPSameName = [];
+      const badPOther = [];
+      for (const pid of badP) {
+        const pr = punches.find(p => p && p.id === pid);
+        if (pr && pr.staffId && rejectedStaffIds.has(pr.staffId)) badPSameName.push(pid);
+        else badPOther.push(pid);
+      }
+      if (badPSameName.length) await DBX.parkPunches(badPSameName, "blocked by server (same-name conflict)");
+      if (badPOther.length) await DBX.parkPunches(badPOther, "it belongs to another site");
+    }
+    const okF = (res.faces || []).filter(id => faces.some(f => f.id === id));
+    if (badF.length && typeof DBX.markFacesRejected === "function") await DBX.markFacesRejected(badF);
     // srev as sent: a person switched again while this request was in flight stays pending
-    const srevs = {}; staffNew.forEach(s => { srevs[s.id] = s.srev || 0; });
+    const srevs = {};
+    staffAll.forEach(s => { if (s && s.id) srevs[s.id] = s.srev || 0; });
+    staffNew.forEach(s => { if (s && s.id) srevs[s.id] = s.srev || 0; });
     if (okS.length) await DBX.markStaffSynced(okS, srevs);
+    if (badS.length && typeof DBX.markStaffRejected === "function") await DBX.markStaffRejected(badS, srevs);
     const revs = {}; punches.forEach(p => { revs[p.id] = p.rev || 0; });
     if (okP.length) await DBX.markPunchesSynced(okP, revs);
     if (okF.length) {
       await DBX.markFacesSynced(okF, { scrubLocal: redactedNow });
       if (redactedNow) await DBX.scrubLocalBiometrics();
     }
-    if (okP.length + badP.length < punches.length || okF.length < faces.length || okS.length < staffNew.length) {
+    if (okP.length + badP.length < punches.length || okF.length + badF.length < faces.length || okS.length + badS.length < staffNew.length) {
       throw new Error(`server accepted ${okP.length}/${punches.length} punches, ${okF.length}/${faces.length} faces, ${okS.length}/${staffNew.length} new staff`);
+    }
+    if (badS.length) {
+      const msg = badS.map(r => {
+        const nm = (r && (r.name || r.id)) || "staff";
+        return r && r.suggestedName ? `${nm} already active (try "${r.suggestedName}")` : `${nm} blocked (same name)`;
+      }).join("; ");
+      throw new Error(`Same-name conflict on sync: ${msg}`);
     }
     return { punches: okP.length + badP.length, faces: okF.length, staff: okS.length };
   }
@@ -186,7 +226,7 @@ const Sync = (() => {
     const useRedacted = !!(redacted || res.redacted);
 
     const staff = (res.staff || []).filter(s => s && s.id).map(s => {
-      const base = { id: s.id, name: s.name || "?", officialName: s.officialName || "", active: s.active !== false };
+      const base = { id: s.id, name: s.name || "?", officialName: s.officialName || "", fatherName: s.fatherName || s.father_name || "", active: s.active !== false };
       if (useRedacted) {
         if (s.hasPin || s.pinhash) { base.hasPin = true; base.pinRedacted = true; }
         if (typeof s.faceSamples === "number") base.serverSamples = s.faceSamples;

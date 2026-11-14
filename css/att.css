@@ -1537,3 +1537,22 @@ input:focus, select:focus {
   .scanCam { max-height: 44vh; margin: 6px auto; }
   .scanMsg { margin-bottom: 6px; }
 }
+
+/* ==================== v0.8.0 SAME-NAME GUARD & FATHER'S NAME ==================== */
+.toolbarSearchSm { width: 175px; min-width: 140px; }
+.sameNameBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: 12px 14px;
+  margin: 0 0 12px;
+  border-radius: 14px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+.sameNameBanner[hidden] { display: none; }
+.sameNameBannerText { flex: 1 1 260px; min-width: 0; font-size: 13.5px; color: var(--text); }
+.sameNameBannerText .muted { font-size: 12.5px; margin-top: 2px; }
+.sameNameBannerActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
