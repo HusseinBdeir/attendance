@@ -391,7 +391,7 @@ async function waitFor(page, fn, arg, timeout) {
   console.log("4b. test recognition readout + 3-sample cap + pose pictograms + test before save");
   await page.evaluate(() => { ATT_TEST.setFrameSource(window.__crop(0, 0.6, false, 1.0)); });
   await page.click("#enTest");
-  await sleep(1500);
+  await page.waitForFunction(() => document.getElementById("enTestOut").textContent.trim().length > 0, null, { timeout: 15000 });
   const tOut = await page.textContent("#enTestOut");
   check("test recognition shows Alice accepted", /\u2713 Alice A/.test(tOut), tOut);
   await page.click("#enTest");
@@ -400,8 +400,10 @@ async function waitFor(page, fn, arg, timeout) {
   await page.evaluate(() => ATT_TEST.selectEnrol("22222222-2222-2222-2222-222222222222"));
   // test with 0 pending samples and Bilal in front: not recognised (only Alice is stored)
   await page.evaluate(() => { ATT_TEST.setFrameSource(window.__crop(1, 0.6, false, 1.0)); });
-  await page.click("#enTest"); await sleep(1500);
-  check("before capture: Bilal not recognised", /Not recognised/.test(await page.textContent("#enTestOut")), await page.textContent("#enTestOut"));
+  await page.click("#enTest");
+  await page.waitForFunction(() => document.getElementById("enTestOut").textContent.trim().length > 0, null, { timeout: 15000 });
+  const bOut = await page.textContent("#enTestOut");
+  check("before capture: Bilal not recognised", /Not recognised/.test(bOut), bOut);
   await page.click("#enTest");
   const poseTexts = [], guides = [], caps3 = [];
   for (const [pad, mirror, scale] of [[0.6, false, 1.0], [0.8, true, 0.9], [0.5, false, 1.2]]) {
@@ -410,7 +412,8 @@ async function waitFor(page, fn, arg, timeout) {
     caps3.push(await page.evaluate(async a => { ATT_TEST.setFrameSource(window.__crop(1, a[0], a[1], a[2])); return ATT_TEST.captureSample(); }, [pad, mirror, scale]));
     if (caps3.length === 2) {
       // two of three taken: the test says how many are missing instead of "no enrolments"
-      await page.click("#enTest"); await sleep(1500);
+      await page.click("#enTest");
+      await page.waitForFunction(() => /only 2 of 3/i.test(document.getElementById("enTestOut").textContent || ""), null, { timeout: 10000 }).catch(() => {});
       check("2 of 3 taken: readout says only 2 of 3", /[Oo]nly 2 of 3/.test(await page.textContent("#enTestOut")), await page.textContent("#enTestOut"));
       await page.click("#enTest");
     }
@@ -432,7 +435,8 @@ async function waitFor(page, fn, arg, timeout) {
   check("turn prompts say slightly + both eyes", (await page.evaluate(() => ATT_CONFIG.match.poses.slice(1))).every(p => /slightly/.test(p) && /both eyes/.test(p)));
   // test BEFORE saving: the unsaved captures count, the readout says so
   await page.evaluate(() => { ATT_TEST.setFrameSource(window.__crop(1, 0.7, true, 1.0)); });
-  await page.click("#enTest"); await sleep(1500);
+  await page.click("#enTest");
+  await page.waitForFunction(() => document.getElementById("enTestOut").textContent.trim().length > 0, null, { timeout: 15000 });
   const tPend = await page.textContent("#enTestOut");
   check("test before save recognises Bilal from the unsaved samples", /\u2713 Bilal B/.test(tPend) && /not saved yet/.test(tPend), tPend);
   await page.click("#enTest");
@@ -603,9 +607,14 @@ async function waitFor(page, fn, arg, timeout) {
     ATT_TEST.setFrameSource(null);
     for (const p of await ATT_TEST.db.punchesForDay(d)) { if (p.staffName === "Alice A") { p.ts = new Date(Date.now() - 10 * 60000).toISOString(); await ATT_TEST.db.savePunch(p); } }
     await ATT_TEST.setLiveness(true);
+    ATT_TEST.resetLiveness();
     const blinkCycle = [0.30, 0.30, 0.16, 0.30, 0.30];
     window.__earIdx = 0;
-    ATT_TEST.setLiveMock(() => ({ ear: blinkCycle[(window.__earIdx++) % blinkCycle.length] }));
+    const blinkBaseT = Date.now();
+    ATT_TEST.setLiveMock(() => {
+      const i = window.__earIdx++;
+      return { ear: blinkCycle[i % blinkCycle.length], t: blinkBaseT + i * 350 };
+    });
     ATT_TEST.hideCard();
     ATT_TEST.setFrameSource(window.__crop(0, 0.7, false, 1.0));
   }, day);
@@ -1504,7 +1513,8 @@ async function waitFor(page, fn, arg, timeout) {
         for (let x = 0; x < cv.width; x++) {
           const idx = (y * cv.width + x) * 4;
           const inFace = x >= bx && x < bx + bw && y >= by && y < by + bh;
-          if (kind === "moire" && inFace) {
+          const inScreen = x >= bx - 16 && x < bx + bw + 16 && y >= by - 16 && y < by + bh + 16;
+          if (kind === "moire" && inScreen) {
             const d = ((x % 2) === 0 ? 22 : -22) + ((y % 2) === 0 ? 12 : -12);
             p[idx] = Math.max(0, Math.min(255, p[idx] + d));
             p[idx + 1] = Math.max(0, Math.min(255, p[idx + 1] - d));
@@ -2115,8 +2125,9 @@ async function waitFor(page, fn, arg, timeout) {
   const leftover = await page.evaluate(async () => ({
     staff: (await ATT_TEST.db.unsyncedStaff()).length, punches: await ATT_TEST.db.unsyncedCount(), faces: (await ATT_TEST.db.unsyncedFaces()).length,
     key: await ATT_TEST.db.getMeta("apiKey", ""), version: ATT_CONFIG.version,
+    flushHiddenOnNonGh: Boolean(document.getElementById("migrateFlushCard")?.hidden),
   }));
-  check("nothing is left queued and the app reports version 0.8.0", leftover.staff === 0 && leftover.punches === 0 && leftover.faces === 0 && leftover.key === "k" && leftover.version === "0.8.0", leftover);
+  check("nothing is left queued, flush card is hidden off GitHub Pages, and version is 0.8.1", leftover.staff === 0 && leftover.punches === 0 && leftover.faces === 0 && leftover.key === "k" && leftover.version === "0.8.1" && leftover.flushHiddenOnNonGh === true, leftover);
 
   check("no page errors", errors.length === 0, errors);
   console.log(`\n${pass} passed, ${fail} failed`);

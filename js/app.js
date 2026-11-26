@@ -1534,6 +1534,7 @@
       if (!src) big("wait", "Camera starting…", state.stream ? "" : "no camera stream — check the camera permission");
       else {
         const det = await Face.detectOne(src);
+        if (!state.testing) return;
         const pad = det ? Face.analyzePad(src, det) : null;
         if (!det) big("wait", "No face in view");
         else if (det.multiple) big("bad", "✗ Multiple faces in view", "stand one person in front of the camera");
@@ -1572,7 +1573,7 @@
         }
       }
     } catch (e) { big("bad", "Test error", esc(String(e.message || e))); }
-    setTimeout(testLoop, 300);
+    if (state.testing) setTimeout(testLoop, 300);
   }
   function stopTest() { state.testing = false; $("enTest").textContent = "Test recognition"; $("enTestOut").innerHTML = ""; }
   $("enTest").addEventListener("click", () => {
@@ -2069,7 +2070,8 @@
   $("mnOut").addEventListener("click", () => manualPunch("out"));
 
   // ----- settings -----
-  async function renderSettings() {
+  const isGithubPagesHost = h => String(h || "").toLowerCase() === "husseinbdeir.github.io";
+  async function renderSettings(hostOverride) {
     const sel = $("setSite");
     sel.innerHTML = Object.entries(C.sites).map(([k, v]) => `<option value="${k}">${esc(v.name)}</option>`).join("");
     sel.value = state.site;
@@ -2099,6 +2101,21 @@
       `service worker ${navigator.serviceWorker && navigator.serviceWorker.controller ? "active" : "none"} · screen wake lock ${state.wake ? "held" : "not held"}`,
       state.defaultPin ? "⚠ manager PIN is the factory default — change it now" : "manager PIN set",
     ].join("\n");
+    const flushCard = $("migrateFlushCard");
+    if (flushCard) {
+      const showFlush = isGithubPagesHost(hostOverride !== undefined ? hostOverride : location.hostname);
+      flushCard.hidden = !showFlush;
+      if (showFlush) {
+        const unsStaff = (await DBX.unsyncedStaff()).length;
+        const unsFaces = (await DBX.unsyncedFaces()).length;
+        const flushMsg = $("migrateFlushStatus");
+        if (flushMsg) {
+          flushMsg.textContent = (pending + unsStaff + unsFaces === 0)
+            ? "All queued punches, faces, and staff are synced. Safe to open attendance.isabisystems.com."
+            : `Pending upload: ${pending} punches, ${unsFaces} face samples, ${unsStaff} staff records.`;
+        }
+      }
+    }
   }
   async function applyRedactedModeTransition(nextRedacted) {
     const wasRedacted = state.redactedMode || !!(await DBX.getMeta("redactedMode", false));
@@ -2166,6 +2183,7 @@
     if (force || !state.staff.size || stale) await refreshRoster(false);
   }
   $("setSync").addEventListener("click", async () => { const r = await Sync.run("manual"); toast(r.msg, r.ok === false); renderSettings(); });
+  if ($("migrateFlushBtn")) $("migrateFlushBtn").addEventListener("click", async () => { const r = await Sync.run("manual"); toast(r.msg, r.ok === false); renderSettings(); });
   // The station key is typed once per tablet by the manager and is never shown again.
   // One function applies a key, whether it was typed, pasted or scanned. The Command Center shows a
   // new key as text and as a QR code whose text is ISABIKEY1|<SITE>|<scope>|<key>; a plain key
@@ -2460,6 +2478,8 @@
       addLocalStaff,
       setStaffActive,
       showTab,
+      renderSettings,
+      isGithubPagesHost,
       suggestDistinctDoorName,
       applyKeyPayload, openKeyScanner, closeKeyScanner, keyScan,
       migrate,

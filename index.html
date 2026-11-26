@@ -8,10 +8,10 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Attendance">
-<link rel="manifest" href="manifest.webmanifest?v=0.8.0">
-<link rel="icon" type="image/svg+xml" href="icon.svg?v=0.8.0">
-<link rel="apple-touch-icon" href="icon-180.png?v=0.8.0">
-<link rel="stylesheet" href="css/att.css?v=0.8.0">
+<link rel="manifest" href="manifest.webmanifest?v=0.8.1">
+<link rel="icon" type="image/svg+xml" href="icon.svg?v=0.8.1">
+<link rel="apple-touch-icon" href="icon-180.png?v=0.8.1">
+<link rel="stylesheet" href="css/att.css?v=0.8.1">
 </head>
 <body class="loading">
 
@@ -381,6 +381,16 @@
           <button id="setReset" class="btn danger">Reset device</button>
         </div>
       </div>
+
+      <div id="migrateFlushCard" class="surfaceCard settingsCard" hidden>
+        <div class="cardTitle">Flush Before Moving to Cloudflare</div>
+        <p class="muted settingsDesc">Attendance has a new permanent address: <strong>https://attendance.isabisystems.com/</strong>. Flush all pending punches and enrolments here before opening the new address.</p>
+        <p id="migrateFlushStatus" class="muted settingsDesc"></p>
+        <div class="row">
+          <button id="migrateFlushBtn" class="btn primary" type="button">Flush pending data to cloud</button>
+        </div>
+        <p class="muted settingsDesc">Local tablet settings, manager PIN (restarts at 9999 on the new site), and local log history stay on this origin only.</p>
+      </div>
     </div>
 
     <div class="diagnosticsStack">
@@ -449,11 +459,11 @@
 <canvas id="snap" hidden></canvas>
 
 <script src="vendor/face-api.js"></script>
-<script src="js/config.js?v=0.8.0"></script>
-<script src="js/endpoints.js?v=0.8.0"></script>
-<script src="js/db.js?v=0.8.0"></script>
-<script src="js/face.js?v=0.8.0"></script>
-<script src="js/sync.js?v=0.8.0"></script>
-<script src="js/app.js?v=0.8.0"></script>
+<script src="js/config.js?v=0.8.1"></script>
+<script src="js/endpoints.js?v=0.8.1"></script>
+<script src="js/db.js?v=0.8.1"></script>
+<script src="js/face.js?v=0.8.1"></script>
+<script src="js/sync.js?v=0.8.1"></script>
+<script src="js/app.js?v=0.8.1"></script>
 </body>
 </html>

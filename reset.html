@@ -1,0 +1,43 @@
+<!doctype html>
+<!-- One-shot cache reset: unregisters every service worker and deletes every
+     cache for this origin, then sends you back to the kiosk. IndexedDB (staff,
+     faces, punches, settings) is NOT touched. Deliberately kept out of sw.js's
+     SHELL list so it always comes fresh from the server. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Attendance cache reset</title>
+<style>
+  body { font-family: system-ui, sans-serif; background: #0B1730; color: #f8fafc;
+         display: flex; align-items: center; justify-content: center; height: 100vh; margin: 0; }
+  .box { background: #0f172a; border: 1px solid rgba(148,163,184,0.28); border-radius: 16px;
+         padding: 28px 36px; text-align: center; box-shadow: 0 20px 50px rgba(0,0,0,.45); }
+  p { color: #cbd5e1; }
+</style>
+</head>
+<body>
+<div class="box">
+  <h2>Resetting Attendance cache&hellip;</h2>
+  <p id="msg">Clearing old app versions. Local staff and punches are kept.</p>
+</div>
+<script>
+(async () => {
+  try {
+    if ("serviceWorker" in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map(r => r.unregister()));
+    }
+    if (window.caches) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map(k => caches.delete(k)));
+    }
+    document.getElementById("msg").textContent = "Done. Opening Attendance…";
+  } catch (e) {
+    document.getElementById("msg").textContent = "Reset hit an error (" + e.message + ") - opening Attendance anyway…";
+  }
+  setTimeout(() => location.replace("./index.html"), 600);
+})();
+</script>
+</body>
+</html>
