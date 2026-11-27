@@ -1021,7 +1021,11 @@ async function waitFor(page, fn, arg, timeout) {
   check("NEGATIVE: revoked PIN 1234 REJECTED on #keypad after Bilal rotated to 5678 in redactedMode",
     await page.evaluate(() => document.getElementById("keypad").classList.contains("open") && document.getElementById("card").classList.contains("hidden")));
   for (const k of ["5", "6", "7", "8"]) await page.click(`#keypad button[data-k="${k}"]`);
-  await sleep(600);
+  for (let i = 0; i < 50; i++) {
+    const done = await page.evaluate(() => !document.getElementById("keypad").classList.contains("open"));
+    if (done) break;
+    await sleep(50);
+  }
   check("rotated PIN 5678 clocks Bilal IN via Server-Redacted verify",
     !(await page.evaluate(() => document.getElementById("keypad").classList.contains("open"))) &&
     (await page.textContent("#cardName")).includes("Bilal"));
@@ -1803,8 +1807,10 @@ async function waitFor(page, fn, arg, timeout) {
       document.querySelector("#stNewName").value = "Karim Door Test";
       document.querySelector("#stNewFather").value = "Hassan";
       document.querySelector("#stAdd").click();
-      for (let i = 0; i < 30; i++) {
-        if ((await ATT_TEST.db.allStaff()).some(s => s.name === "Karim Door Test")) break;
+      for (let i = 0; i < 40; i++) {
+        const inDb = (await ATT_TEST.db.allStaff()).some(s => s.name === "Karim Door Test");
+        const inMem = Array.from(ATT_TEST.state.staff.values()).some(s => s.name === "Karim Door Test");
+        if (inDb && inMem) break;
         await new Promise(r => setTimeout(r, 50));
       }
     });
@@ -1813,8 +1819,12 @@ async function waitFor(page, fn, arg, timeout) {
       const row = list.find(s => s.name === "Karim Door Test");
       document.querySelector("#stSearch").value = "Hassan";
       document.querySelector("#stSearch").dispatchEvent(new Event("input"));
-      await new Promise(r => setTimeout(r, 40));
-      const htmlByFather = document.querySelector("#stTable tbody").textContent || "";
+      let htmlByFather = "";
+      for (let i = 0; i < 20; i++) {
+        await new Promise(r => setTimeout(r, 40));
+        htmlByFather = document.querySelector("#stTable tbody").textContent || "";
+        if (htmlByFather.includes("Father: Hassan") && htmlByFather.includes("Karim Door Test")) break;
+      }
       document.querySelector("#stSearch").value = "";
       document.querySelector("#stSearch").dispatchEvent(new Event("input"));
       await new Promise(r => setTimeout(r, 40));
@@ -2122,12 +2132,61 @@ async function waitFor(page, fn, arg, timeout) {
     }, beforeIds);
   }
 
+  // 25. v0.8.2 Mobile WEBGL_PACK gate, zero-blur overlays & descriptor parity
+  {
+    const packAndCss = await page.evaluate(async () => {
+      await Face.load();
+      const env = {
+        androidMali: Face.shouldEnableWebglPackForEnv({ platform: "Linux armv8l", userAgent: "Mozilla/5.0 (Linux; Android 15; SM-X135G)", renderer: "Mali-G57 MC2" }),
+        iosApple: Face.shouldEnableWebglPackForEnv({ platform: "iPhone", userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", renderer: "Apple GPU" }),
+        winD3d: Face.shouldEnableWebglPackForEnv({ platform: "Win32", userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", renderer: "ANGLE (Intel, Intel(R) UHD Graphics Direct3D11 vs_5_0 ps_5_0)" }),
+        swiftshader: Face.shouldEnableWebglPackForEnv({ platform: "Linux x86_64", userAgent: "Mozilla/5.0 (X11; Linux x86_64)", renderer: "Google SwiftShader" }),
+        webdriverOff: Face.shouldEnableWebglPackForEnv({ webdriver: true, platform: "Linux armv8l", userAgent: "Android", renderer: "Mali-G57" }),
+      };
+      const blurs = [".sitePill", ".clockBox", ".hint", ".card", ".sheet"].map(sel => {
+        const el = document.querySelector(sel);
+        const cs = el ? getComputedStyle(el) : null;
+        return { sel, bf: cs ? (cs.backdropFilter || cs.webkitBackdropFilter || "none") : "missing" };
+      });
+      const cv = document.createElement("canvas");
+      cv.width = 160; cv.height = 160;
+      const g = cv.getContext("2d");
+      g.fillStyle = "#cfa88a"; g.fillRect(0, 0, 160, 160);
+      g.fillStyle = "#222"; g.beginPath(); g.arc(58, 66, 8, 0, 7); g.arc(102, 66, 8, 0, 7); g.fill();
+      g.fillRect(64, 112, 32, 6);
+      faceapi.tf.env().set("WEBGL_PACK", false);
+      const dFalse = Array.from(await faceapi.computeFaceDescriptor(cv));
+      faceapi.tf.env().set("WEBGL_PACK", true);
+      const dTrue = Array.from(await faceapi.computeFaceDescriptor(cv));
+      faceapi.tf.env().set("WEBGL_PACK", Face.webglPack);
+      let sq = 0;
+      for (let i = 0; i < 128; i++) { const d = dFalse[i] - dTrue[i]; sq += d * d; }
+      const warmupOk = await Face.warmup();
+      return {
+        env,
+        blurs,
+        liveWebglPack: Face.webglPack,
+        warmupOk,
+        euclidDist: Math.sqrt(sq),
+        allFinite: dTrue.length === 128 && dTrue.every(Number.isFinite),
+      };
+    });
+    check("25. v0.8.2 mobile WEBGL_PACK gate, zero-blur overlays & 128-d descriptor parity",
+      packAndCss.env.androidMali === true && packAndCss.env.iosApple === true
+      && packAndCss.env.winD3d === false && packAndCss.env.swiftshader === false && packAndCss.env.webdriverOff === false
+      && packAndCss.liveWebglPack === false
+      && packAndCss.warmupOk === true
+      && packAndCss.blurs.every(b => b.bf === "none" || b.bf === "")
+      && packAndCss.allFinite && packAndCss.euclidDist < 0.005,
+      packAndCss);
+  }
+
   const leftover = await page.evaluate(async () => ({
     staff: (await ATT_TEST.db.unsyncedStaff()).length, punches: await ATT_TEST.db.unsyncedCount(), faces: (await ATT_TEST.db.unsyncedFaces()).length,
     key: await ATT_TEST.db.getMeta("apiKey", ""), version: ATT_CONFIG.version,
     flushHiddenOnNonGh: Boolean(document.getElementById("migrateFlushCard")?.hidden),
   }));
-  check("nothing is left queued, flush card is hidden off GitHub Pages, and version is 0.8.1", leftover.staff === 0 && leftover.punches === 0 && leftover.faces === 0 && leftover.key === "k" && leftover.version === "0.8.1" && leftover.flushHiddenOnNonGh === true, leftover);
+  check("nothing is left queued, flush card is hidden off GitHub Pages, and version is 0.8.2", leftover.staff === 0 && leftover.punches === 0 && leftover.faces === 0 && leftover.key === "k" && leftover.version === "0.8.2" && leftover.flushHiddenOnNonGh === true, leftover);
 
   check("no page errors", errors.length === 0, errors);
   console.log(`\n${pass} passed, ${fail} failed`);

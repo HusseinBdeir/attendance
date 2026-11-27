@@ -54,20 +54,20 @@ async function main() {
   }
   console.log('[PASS] Attendance deploy_cf.mjs --dry stages exact 29 allowlisted files');
 
-  // 2. Lockstep v0.8.1 parity & sw.js reset.html exclusion
+  // 2. Lockstep v0.8.2 parity & sw.js reset.html exclusion
   const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
   const idxSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const cfgSrc = fs.readFileSync(path.join(ROOT, 'js', 'config.js'), 'utf8');
   const manSrc = fs.readFileSync(path.join(ROOT, 'manifest.webmanifest'), 'utf8');
-  assert.match(swSrc, /const CACHE = "bhfatt-v0\.8\.1";/);
-  assert.match(cfgSrc, /version:\s*"0\.8\.1"/);
-  assert.match(idxSrc, /manifest\.webmanifest\?v=0\.8\.1/);
-  assert.match(idxSrc, /js\/app\.js\?v=0\.8\.1/);
-  assert.match(manSrc, /icon\.svg\?v=0\.8\.1/);
+  assert.match(swSrc, /const CACHE = "bhfatt-v0\.8\.2";/);
+  assert.match(cfgSrc, /version:\s*"0\.8\.2"/);
+  assert.match(idxSrc, /manifest\.webmanifest\?v=0\.8\.2/);
+  assert.match(idxSrc, /js\/app\.js\?v=0\.8\.2/);
+  assert.match(manSrc, /icon\.svg\?v=0\.8\.2/);
   const shellSlice = swSrc.slice(swSrc.indexOf('const SHELL'), swSrc.indexOf('];', swSrc.indexOf('const SHELL')));
   assert.equal(shellSlice.includes('reset.html'), false, 'reset.html must NOT be in sw.js SHELL');
   assert.match(swSrc, /url\.pathname\.endsWith\("\/reset\.html"\)/, 'sw.js fetch must bypass /reset.html');
-  console.log('[PASS] Attendance v0.8.1 lockstep parity & reset.html SW exclusion');
+  console.log('[PASS] Attendance v0.8.2 lockstep parity & reset.html SW exclusion');
 
   // 3. Worker allowlist & quarantine checks
   const env = {
