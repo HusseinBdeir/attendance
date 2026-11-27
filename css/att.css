@@ -1544,3 +1544,46 @@ input:focus, select:focus {
 .sameNameBannerText { flex: 1 1 260px; min-width: 0; font-size: 13.5px; color: var(--text); }
 .sameNameBannerText .muted { font-size: 12.5px; margin-top: 2px; }
 .sameNameBannerActions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+
+/* iOS 26/27 Standalone Top-Edge Progressive Blur Mitigation */
+.pwa-status-bar-surface { display: none; }
+@supports (-webkit-touch-callout: none) and (background-clip: text) {
+  @media (display-mode: standalone) {
+    .pwa-status-bar-surface {
+      display: block;
+      position: fixed;
+      inset: 0 0 auto 0;
+      width: 100%;
+      height: 12px;
+      z-index: 2147483647;
+      pointer-events: none;
+      background-color: var(--panel);
+      -webkit-background-clip: text;
+      background-clip: text;
+    }
+  }
+}
+@supports (-webkit-touch-callout: none) {
+  html.ios-standalone {
+    --ios-pwa-top-clear: calc(max(env(safe-area-inset-top, 0px), 52px) + 28px);
+  }
+  @media (min-width: 744px) {
+    html.ios-standalone {
+      --ios-pwa-top-clear: calc(max(env(safe-area-inset-top, 0px), 24px) + 20px);
+    }
+  }
+  @media (orientation: landscape) and (max-height: 499px) {
+    html.ios-standalone {
+      --ios-pwa-top-clear: calc(env(safe-area-inset-top, 0px) + 8px);
+    }
+  }
+  html.ios-standalone .kioskTop {
+    top: var(--ios-pwa-top-clear);
+  }
+  html.ios-standalone .mgrHead {
+    padding-top: var(--ios-pwa-top-clear);
+    background: var(--panel);
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+}
