@@ -2188,6 +2188,17 @@ async function waitFor(page, fn, arg, timeout) {
   }));
   check("nothing is left queued, flush card is hidden off GitHub Pages, and version is 0.8.3", leftover.staff === 0 && leftover.punches === 0 && leftover.faces === 0 && leftover.key === "k" && leftover.version === "0.8.3" && leftover.flushHiddenOnNonGh === true, leftover);
 
+  const iosBlurRuntime = await page.evaluate(() => {
+    const el = document.querySelector(".pwa-status-bar-surface");
+    return {
+      elCount: document.querySelectorAll(".pwa-status-bar-surface").length,
+      nonIosDisplay: el ? getComputedStyle(el).display : null,
+    };
+  });
+  check("iOS 26/27 status-bar surface hidden on non-iOS Chromium",
+    iosBlurRuntime.elCount === 1 && iosBlurRuntime.nonIosDisplay === "none",
+    iosBlurRuntime);
+
   check("no page errors", errors.length === 0, errors);
   console.log(`\n${pass} passed, ${fail} failed`);
   await browser.close();
