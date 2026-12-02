@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -70,10 +70,51 @@ if (IS_DRY) {
   process.exit(0);
 }
 
+const UNDICI_INIT_JS =
+  'fetch("http://127.0.0.1:1",{signal:AbortSignal.abort()}).catch(()=>{});' +
+  'const s1=Symbol.for("undici.globalDispatcher.1"),s2=Symbol.for("undici.globalDispatcher.2"),A=globalThis[s1]&&globalThis[s1].constructor;' +
+  'if(A){const a=new A({connect:{timeout:60000,autoSelectFamily:false},headersTimeout:60000,bodyTimeout:120000});globalThis[s1]=a;globalThis[s2]=a;}';
+
+function buildWranglerEnv() {
+  const cur = String(process.env.NODE_OPTIONS || '').trim();
+  const extra = [];
+  if (!/--dns-result-order\b/.test(cur)) extra.push('--dns-result-order=ipv4first');
+  if (!/--no-network-family-autoselection\b/.test(cur)) extra.push('--no-network-family-autoselection');
+  if (!/undici\.globalDispatcher/.test(cur)) {
+    extra.push(`--import=data:text/javascript,${encodeURIComponent(UNDICI_INIT_JS)}`);
+  }
+  return {
+    ...process.env,
+    CI: process.env.CI || '1',
+    NODE_OPTIONS: [...extra, cur].filter(Boolean).join(' '),
+  };
+}
+
+function runWranglerDeploy(wranglerBin, cwd) {
+  const env = buildWranglerEnv();
+  const retryDelays = [3000, 8000];
+  const transientRe = /UND_ERR_|fetch failed|ETIMEDOUT|ECONNRESET|EAI_AGAIN|ENOTFOUND|socket hang up|\bstatus(?:\s*code)?\s*[:=]?\s*50[234]\b|\[code:\s*(?:5\d\d|8000000)\]/i;
+  for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
+    const res = spawnSync(wranglerBin, ['deploy'], {
+      cwd,
+      env,
+      encoding: 'utf8',
+      shell: process.platform === 'win32',
+    });
+    if (res.stdout) process.stdout.write(res.stdout);
+    if (res.stderr) process.stderr.write(res.stderr);
+    const code = res.status ?? (res.error ? 1 : 0);
+    if (code === 0) return;
+    const out = `${res.stdout || ''}\n${res.stderr || ''}\n${res.error?.message || ''}`;
+    if (!transientRe.test(out) || attempt >= retryDelays.length) {
+      process.exit(code || 1);
+    }
+    const waitMs = retryDelays[attempt];
+    console.warn(`[deploy_cf:attendance] Transient network/5xx error; retrying wrangler deploy in ${waitMs}ms...`);
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, waitMs);
+  }
+}
+
 const localWrangler = path.join(REPO_ROOT, 'node_modules', '.bin', process.platform === 'win32' ? 'wrangler.cmd' : 'wrangler');
 const wranglerBin = fs.existsSync(localWrangler) ? localWrangler : 'wrangler';
-execFileSync(wranglerBin, ['deploy'], {
-  cwd: REPO_ROOT,
-  stdio: 'inherit',
-  shell: process.platform === 'win32',
-});
+runWranglerDeploy(wranglerBin, REPO_ROOT);
