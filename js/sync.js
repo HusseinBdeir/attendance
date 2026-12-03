@@ -197,6 +197,7 @@ const Sync = (() => {
             if (await DBX.getMeta("redactedMode", false)) {
               await DBX.scrubLocalBiometrics();
             }
+            await flushTotpQueue().catch(() => {});
             last = { at: new Date(), ok: true, msg: `synced ${total.punches} punches, ${total.faces} enrolments (${curReason || "auto"})` };
           } catch (e) {
             last = { at: new Date(), ok: false, msg: String(e.message || e) };
@@ -330,6 +331,127 @@ const Sync = (() => {
     return post(Object.assign({ op: "verify" }, payload || {}), 8000);
   }
 
+  async function postRaw(body, timeoutMs) {
+    const s = await settings();
+    if (!s.url || !s.key) return null;
+    if (navigator.webdriver && !LOCAL_URL.test(s.url)) throw new Error("automated run: live endpoint not called");
+    const ctl = new AbortController();
+    const tmr = setTimeout(() => ctl.abort(), timeoutMs || 5000);
+    try {
+      const res = await fetch(s.url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(Object.assign({
+          key: s.key,
+          site: s.site,
+          siteBu: (ATT_CONFIG.sites[s.site] || {}).bu || s.site,
+          device: s.device,
+          version: ATT_CONFIG.version,
+        }, body)),
+        signal: ctl.signal,
+      });
+      const json = await res.json().catch(() => ({}));
+      return Object.assign({ _httpStatus: res.status }, json);
+    } finally {
+      clearTimeout(tmr);
+    }
+  }
+
+  async function totpEnroll(payload) {
+    return postRaw(Object.assign({ op: "totp_enroll", totpScope: "attendance", subjectId: "mgr", role: "manager" }, payload || {}), 5000);
+  }
+  async function totpRevoke(rev) {
+    return postRaw({ op: "totp_revoke", totpScope: "attendance", subjectId: "mgr", rev: rev || 2 }, 5000);
+  }
+  async function totpVerify(code, action) {
+    return postRaw({ op: "totp_verify", totpScope: "attendance", subjectId: "mgr", code, action: action || "manager_unlock" }, 2500);
+  }
+  async function flushTotpQueue() {
+    if (!navigator.onLine || !(await ready())) return { ok: false, skipped: true };
+    if (typeof AttTotp === "undefined") return { ok: false, skipped: true };
+    const pend = await DBX.getMeta("mgrTotpPendingSync", null);
+    if (pend) {
+      if (pend.op === "enroll") {
+        let sec = "";
+        try { sec = await AttTotp.unwrapPendingEnrollSecret(pend); } catch (_) { sec = ""; }
+        if (!sec) {
+          await DBX.delMeta("mgrTotpPendingSync");
+        } else {
+          const r = await totpEnroll({
+            subjectName: pend.subjectName || "Manager",
+            secret: sec,
+            algorithm: "SHA-256",
+            digits: 6,
+            period: 30,
+            initialStep: pend.initialStep || 0,
+            rev: pend.rev || 1,
+          }).catch(() => null);
+          sec = "";
+          if (r && r.ok && r.applied !== false) {
+            await DBX.delMeta("mgrTotpPendingSync");
+            const curR = Number(await DBX.getMeta("mgrTotpRev", 0));
+            await DBX.setMeta("mgrTotpRev", Math.max(curR, Number(r.rev || pend.rev || 1)));
+          } else if (r && r.stale_rev && Number(r.rev || 0) > 0) {
+            const curR = Number(await DBX.getMeta("mgrTotpRev", 0));
+            await DBX.setMeta("mgrTotpRev", Math.max(curR, Number(r.rev)));
+            await DBX.delMeta("mgrTotpPendingSync");
+          }
+        }
+      } else if (pend.op === "revoke") {
+        const r = await totpRevoke(pend.rev || 2).catch(() => null);
+        if (r && r.ok && r.applied !== false) {
+          await DBX.delMeta("mgrTotpPendingSync");
+          const curR = Number(await DBX.getMeta("mgrTotpRev", 0));
+          await DBX.setMeta("mgrTotpRev", Math.max(curR, Number(r.rev || pend.rev || 2)));
+        } else if (r && r.stale_rev && Number(r.rev || 0) > 0) {
+          const curR = Number(await DBX.getMeta("mgrTotpRev", 0));
+          await DBX.setMeta("mgrTotpRev", Math.max(curR, Number(r.rev)));
+          await DBX.delMeta("mgrTotpPendingSync");
+        }
+      }
+    }
+
+    const burns = await DBX.getMeta("mgrTotpBurnQueue", []);
+    let serverState = null;
+    if (Array.isArray(burns) && burns.length) {
+      const br = await postRaw({ op: "totp_burn", totpScope: "attendance", burns: burns.slice(0, 100) }, 5000).catch(() => null);
+      if (br && br.ok) {
+        const acked = new Set(br.syncedIds || []);
+        const left = burns.filter(x => x && !acked.has(x.id));
+        await DBX.setMeta("mgrTotpBurnQueue", left);
+        if (Array.isArray(br.serverState)) serverState = br.serverState;
+      }
+    }
+    if (!serverState) {
+      const sr = await postRaw({ op: "totp_status", totpScope: "attendance" }, 4000).catch(() => null);
+      if (sr && sr.ok && Array.isArray(sr.subjects)) serverState = sr.subjects;
+    }
+    if (Array.isArray(serverState)) {
+      const mgrS = serverState.find(s => s && s.subjectId === "mgr");
+      if (mgrS) {
+        const srvRev = Number(mgrS.rev || 0);
+        const curRev = Number(await DBX.getMeta("mgrTotpRev", 0));
+        if (srvRev > curRev) await DBX.setMeta("mgrTotpRev", srvRev);
+        await DBX.setMeta("mgrHasRemoteTotp", Boolean(mgrS.active !== false));
+        const loc = await DBX.getMeta("mgrTotpKey", null);
+        const curPend = await DBX.getMeta("mgrTotpPendingSync", null);
+        const pendRev = curPend ? Number(curPend.rev || 0) : 0;
+        const keepPendingEnroll = Boolean(curPend && curPend.op === "enroll" && pendRev > srvRev);
+        if (mgrS.active === false && srvRev >= Number((loc && loc.rev) || 0) && !keepPendingEnroll) {
+          await DBX.delMeta("mgrTotpKey");
+          if (curPend && curPend.op === "enroll" && srvRev >= pendRev) {
+            await DBX.delMeta("mgrTotpPendingSync");
+          }
+        } else if (loc && Number(mgrS.lastUsedStep || 0) > Number(loc.lastUsedStep || 0)) {
+          loc.lastUsedStep = Number(mgrS.lastUsedStep);
+          loc.updatedAt = new Date().toISOString();
+          await DBX.setMeta("mgrTotpKey", loc);
+        }
+      }
+    }
+    return { ok: true };
+  }
+
   function start() {
     stop();
     timer = setInterval(() => run("timer"), ATT_CONFIG.sync.intervalSec * 1000);
@@ -337,5 +459,9 @@ const Sync = (() => {
   }
   function stop() { if (timer) clearInterval(timer); timer = null; }
 
-  return { run, roster, verify, start, stop, onChange, endpointFor, ready, get last() { return last; }, get running() { return running; } };
+  return {
+    run, roster, verify, start, stop, onChange, endpointFor, ready,
+    totpEnroll, totpRevoke, totpVerify, flushTotpQueue,
+    get last() { return last; }, get running() { return running; },
+  };
 })();

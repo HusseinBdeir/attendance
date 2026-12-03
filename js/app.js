@@ -43,6 +43,12 @@
     manualStaff: null,
     wake: null,
     defaultPin: true,     // manager PIN still the factory default
+    mgrAuthMethod: null,  // "pin" | "totp" while Manager portal is open
+    mgrTotpActive: false,
+    mgrTotpRemote: false,
+    mgrTotpLockUntil: 0,
+    mgrTotpFails: 0,
+    mgrTotpWinStart: 0,
     notifs: [],           // custom/push notifications
     checkedNotifs: {},    // checked notification IDs
     lastBadgeCount: 0,
@@ -212,30 +218,58 @@
   // ---------- keypad (with live lockout countdown & keyboard support) ----------
   const Keypad = (() => {
     let buf = "", cb = null, len = C.pinLength, fails = 0, lockedUntil = 0, title = "", lockTimer = null, verifying = false, shakeTimer = null;
+    let mode = "pin", allowTotp = false;
+    const activeMode = () => (mode === "totp" && allowTotp) ? "totp" : "pin";
     const locked = () => Date.now() < lockedUntil;
-    const remaining = () => Math.max(1, Math.ceil((lockedUntil - Date.now()) / 1000));
+    const totpLocked = () => Date.now() < Number(state.mgrTotpLockUntil || 0);
+    const isBlockedNow = () => activeMode() === "totp" ? totpLocked() : locked();
+    const remaining = () => {
+      const until = activeMode() === "totp" ? Number(state.mgrTotpLockUntil || 0) : lockedUntil;
+      return Math.max(1, Math.ceil((until - Date.now()) / 1000));
+    };
     function render(forceFilledCount) {
       const filled = typeof forceFilledCount === "number" ? forceFilledCount : buf.length;
+      const isTotp = activeMode() === "totp";
+      $("kpDots").classList.toggle("dots6", len === 6);
       $("kpDots").innerHTML = Array.from({ length: len }, (_, i) => `<i class="${i < filled ? "on" : ""}"></i>`).join("");
-      $("kpTitle").textContent = locked() ? `Too many attempts — wait ${remaining()} s` : title;
+      const blocked = isBlockedNow();
+      $("kpTitle").textContent = blocked ? `Too many attempts — wait ${remaining()} s` : title;
       if ($("kpSub")) {
-        $("kpSub").textContent = locked()
+        $("kpSub").textContent = blocked
           ? "Keypad temporarily locked for security"
-          : (title.toLowerCase().includes("manager") ? "Enter 4-digit administrator PIN" : "Enter 4-digit security PIN");
+          : (isTotp
+            ? "Enter 6-digit ISABI Authenticator code"
+            : (title.toLowerCase().includes("manager") ? "Enter 4-digit administrator PIN" : "Enter 4-digit security PIN"));
       }
+      if ($("kpModePin")) $("kpModePin").classList.toggle("on", !isTotp);
+      if ($("kpModeTotp")) $("kpModeTotp").classList.toggle("on", isTotp);
     }
     function startLockTicker() {
       clearInterval(lockTimer);
       lockTimer = setInterval(() => {
-        if (!locked()) { clearInterval(lockTimer); lockTimer = null; }
+        if (!isBlockedNow()) { clearInterval(lockTimer); lockTimer = null; }
         if ($("keypad").classList.contains("open")) render();
       }, 500);
     }
-    function open(t, onDone, length) {
+    function setMode(next) {
+      if (verifying) return;
+      clearTimeout(shakeTimer); shakeTimer = null;
+      buf = "";
+      mode = (next === "totp" && allowTotp) ? "totp" : "pin";
+      len = mode === "totp" ? 6 : C.pinLength;
+      $("kpDots").classList.remove("shake");
+      if (isBlockedNow()) startLockTicker();
+      render();
+    }
+    function open(t, onDone, length, opts) {
       clearTimeout(shakeTimer); shakeTimer = null;
       verifying = false;
-      buf = ""; cb = onDone; len = length || C.pinLength; title = t;
+      allowTotp = Boolean(opts && opts.allowTotp && (state.mgrTotpActive || state.mgrTotpRemote));
+      mode = (allowTotp && opts && opts.initialMode === "totp") ? "totp" : "pin";
+      buf = ""; cb = onDone; len = mode === "totp" ? 6 : (length || C.pinLength); title = t;
+      if ($("kpModeBar")) $("kpModeBar").hidden = !allowTotp;
       $("kpDots").classList.remove("shake");
+      if (isBlockedNow()) startLockTicker();
       render();
       $("keypad").classList.add("open");
       state.busy = true;
@@ -243,6 +277,9 @@
     function close() {
       clearTimeout(shakeTimer); shakeTimer = null;
       verifying = false;
+      mode = "pin"; allowTotp = false; len = C.pinLength;
+      if ($("kpModeBar")) $("kpModeBar").hidden = true;
+      $("kpDots").classList.remove("dots6");
       $("kpDots").classList.remove("shake");
       $("keypad").classList.remove("open");
       buf = ""; cb = null;
@@ -261,33 +298,43 @@
       if (k === "x") { const c = cb; close(); if (c) c(null); return; }
       if (verifying) return;
       if (shakeTimer) { clearTimeout(shakeTimer); shakeTimer = null; $("kpDots").classList.remove("shake"); }
-      if (locked()) { buf = ""; render(); return; }
+      if (isBlockedNow()) { buf = ""; render(); return; }
       if (k === "b") { buf = buf.slice(0, -1); Sound.play("tap"); render(); return; }
       if (buf.length >= len) return;
       Sound.play("tap");
       buf += k; render();
       if (buf.length === len) {
         const pin = buf;
+        const curMode = activeMode();
         buf = "";
         const c = cb;
         verifying = true;
         try {
-          const ok = c ? await c(pin) : false;
+          const ok = c ? await c(pin, curMode) : false;
           if (ok === false) {
-            fails++;
-            if (fails >= C.pinLockAfter) {
-              lockedUntil = Date.now() + C.pinLockSec * 1000;
-              fails = 0;
-              startLockTicker();
+            if (curMode === "totp") {
+              if (totpLocked()) startLockTicker();
+            } else {
+              fails++;
+              if (fails >= C.pinLockAfter) {
+                lockedUntil = Date.now() + C.pinLockSec * 1000;
+                fails = 0;
+                startLockTicker();
+              }
             }
             shake();
-          } else { fails = 0; close(); }
+          } else {
+            if (curMode !== "totp") fails = 0;
+            close();
+          }
         } finally {
           verifying = false;
         }
       }
     }
-    $("keypad").querySelectorAll("button").forEach(b => b.addEventListener("click", () => pressKey(b.dataset.k)));
+    if ($("kpModePin")) $("kpModePin").addEventListener("click", () => setMode("pin"));
+    if ($("kpModeTotp")) $("kpModeTotp").addEventListener("click", () => setMode("totp"));
+    $("keypad").querySelectorAll(".kpGrid button").forEach(b => b.addEventListener("click", () => pressKey(b.dataset.k)));
     document.addEventListener("keydown", e => {
       if (!$("keypad").classList.contains("open")) return;
       if (e.key >= "0" && e.key <= "9") { e.preventDefault(); pressKey(e.key); }
@@ -295,9 +342,10 @@
       else if (e.key === "Escape") { e.preventDefault(); pressKey("x"); }
     });
     return {
-      open, close, shake,
+      open, close, shake, setMode,
+      get mode() { return activeMode(); },
       get isOpen() { return $("keypad").classList.contains("open"); },
-      get locked() { return locked(); },
+      get locked() { return isBlockedNow(); },
       unlock() { lockedUntil = 0; fails = 0; clearInterval(lockTimer); render(); },
     };
   })();
@@ -314,6 +362,13 @@
     const snd = await DBX.getMeta("sound", null);
     state.sound = snd == null ? true : !!snd;
     state.defaultPin = !(await DBX.getMeta("mgrPinHash", ""));
+    const mgrTotp = await DBX.getMeta("mgrTotpKey", null);
+    state.mgrTotpActive = Boolean(mgrTotp && mgrTotp.active && mgrTotp.key);
+    state.mgrTotpRemote = Boolean(await DBX.getMeta("mgrHasRemoteTotp", false));
+    const tLock = await DBX.getMeta("mgrTotpLock", null);
+    state.mgrTotpLockUntil = (tLock && Number(tLock.lockedUntil) > Date.now()) ? Number(tLock.lockedUntil) : 0;
+    state.mgrTotpFails = (tLock && state.mgrTotpLockUntil) ? 0 : Number((tLock && tLock.fails) || 0);
+    state.mgrTotpWinStart = Number((tLock && tLock.winStart) || 0);
     const staff = await DBX.allStaff();
     state.staff = new Map(staff.map(s => [s.id, s]));
     const allFaceRows = await DBX.allFaces();
@@ -1109,27 +1164,157 @@
     if ($("mgrPinBanner")) $("mgrPinBanner").hidden = true;
     await updateAttendanceAppBadge();
   }
-  $("btnMgr").addEventListener("click", () => {
-    resetLiveness();
-    Keypad.open("Manager PIN", async pin => {
+
+  // ---------- Manager TOTP (v0.9.0 offline 30s RFC 6238 SHA-256) ----------
+  function mgrTotpLockActiveMs() {
+    const left = Number(state.mgrTotpLockUntil || 0) - Date.now();
+    if (left > 0) return left;
+    if (state.mgrTotpLockUntil) state.mgrTotpLockUntil = 0;
+    return 0;
+  }
+  async function persistMgrTotpLock(fails, winStart, lockedUntil) {
+    state.mgrTotpFails = fails;
+    state.mgrTotpWinStart = winStart;
+    state.mgrTotpLockUntil = lockedUntil;
+    await DBX.setMeta("mgrTotpLock", { fails, winStart, lockedUntil });
+  }
+  async function clearMgrTotpLock() {
+    state.mgrTotpFails = 0;
+    state.mgrTotpWinStart = 0;
+    state.mgrTotpLockUntil = 0;
+    await DBX.delMeta("mgrTotpLock");
+  }
+  async function recordMgrTotpFailure() {
+    const now = Date.now();
+    const lockMs = (C.totpLockSec || 60) * 1000;
+    const stale = !state.mgrTotpWinStart || (now - state.mgrTotpWinStart) > lockMs;
+    const winStart = stale ? now : state.mgrTotpWinStart;
+    const fails = stale ? 1 : (state.mgrTotpFails || 0) + 1;
+    if (fails >= (C.totpLockAfter || 5)) {
+      await persistMgrTotpLock(0, winStart, now + lockMs);
+      return true;
+    }
+    await persistMgrTotpLock(fails, winStart, 0);
+    return false;
+  }
+  async function queueMgrTotpBurn(burn) {
+    const q = await DBX.getMeta("mgrTotpBurnQueue", []);
+    const list = Array.isArray(q) ? q : [];
+    list.push(burn);
+    if (list.length > 200) list.splice(0, list.length - 200);
+    await DBX.setMeta("mgrTotpBurnQueue", list);
+  }
+  async function verifyMgrTotpCode(codeRaw, action) {
+    if (typeof AttTotp === "undefined") return { ok: false, reason: "unsupported" };
+    const remMs = mgrTotpLockActiveMs();
+    if (remMs > 0) {
+      return { ok: false, locked: true, retryAfterSec: Math.max(1, Math.ceil(remMs / 1000)) };
+    }
+    const clean = String(codeRaw == null ? "" : codeRaw).replace(/\D+/g, "");
+    if (clean.length !== 6) return { ok: false, reason: "bad-format" };
+    const pend = await DBX.getMeta("mgrTotpPendingSync", null);
+    const hasPendingEnroll = Boolean(pend && pend.op === "enroll");
+
+    if (navigator.onLine && (await Sync.ready())) {
+      try {
+        const res = await Sync.totpVerify(clean, action || "manager_unlock");
+        if (res && res.matched) {
+          const loc = await DBX.getMeta("mgrTotpKey", null);
+          if (loc) {
+            loc.lastUsedStep = Math.max(Number(loc.lastUsedStep || 0), Number(res.usedStep || 0));
+            loc.lastUsedAt = new Date().toISOString();
+            await DBX.setMeta("mgrTotpKey", loc);
+          }
+          await clearMgrTotpLock();
+          return { ok: true, mode: "cloud", usedStep: res.usedStep || 0 };
+        }
+        if (res && (res._httpStatus === 429 || res.reason === "locked")) {
+          const rSec = Math.max(1, Number(res.retryAfterSec || C.totpLockSec || 60));
+          await persistMgrTotpLock(0, Date.now(), Date.now() + rSec * 1000);
+          return { ok: false, locked: true, retryAfterSec: rSec };
+        }
+        if (res && res.ok === true && res.matched === false && !hasPendingEnroll) {
+          await recordMgrTotpFailure();
+          return { ok: false, reason: res.reason || "invalid" };
+        }
+      } catch (_) { /* fall through to offline CryptoKey verification */ }
+    }
+
+    const loc = await DBX.getMeta("mgrTotpKey", null);
+    if (!loc || !loc.active || !loc.key) return { ok: false, reason: "not-enrolled" };
+    const vr = await AttTotp.verifyWindow(loc.key, clean, {
+      algorithm: loc.algorithm || "SHA-256",
+      digits: 6,
+      period: 30,
+      lastUsedStep: loc.lastUsedStep || 0,
+    });
+    if (!vr.ok) {
+      await recordMgrTotpFailure();
+      return { ok: false, replayed: Boolean(vr.replayed), reason: vr.replayed ? "replayed" : "invalid" };
+    }
+    const burned = await DBX.tryConsumeMgrTotpStep(vr.matchedStep);
+    if (!burned) {
+      await recordMgrTotpFailure();
+      return { ok: false, replayed: true, reason: "replayed" };
+    }
+    await queueMgrTotpBurn({
+      id: "tb_" + Date.now().toString(36) + "_" + Math.random().toString(36).slice(2, 7),
+      subjectId: "mgr",
+      step: vr.matchedStep,
+      ts: new Date().toISOString(),
+      action: action || "manager_unlock",
+    });
+    await clearMgrTotpLock();
+    if (navigator.onLine) Sync.flushTotpQueue().catch(() => {});
+    return { ok: true, mode: "local", usedStep: vr.matchedStep };
+  }
+  function requireMgrPinElevation(cb) {
+    if (state.mgrAuthMethod !== "totp") {
+      cb();
+      return;
+    }
+    Keypad.open("Confirm manager PIN", async pin => {
       if (pin === null) return;
       if (!(await managerPinOk(pin))) return false;
+      state.mgrAuthMethod = "pin";
+      setTimeout(() => { cb(); }, 0);
+      return true;
+    }, C.pinLength, { allowTotp: false });
+  }
+
+  $("btnMgr").addEventListener("click", () => {
+    resetLiveness();
+    const allowTotp = Boolean(state.mgrTotpActive || (state.mgrTotpRemote && navigator.onLine));
+    Keypad.open("Manager unlock", async (pin, mode) => {
+      if (pin === null) return;
+      if (mode === "totp") {
+        const vr = await verifyMgrTotpCode(pin, "manager_unlock");
+        if (!vr.ok) return false;
+        state.mgrAuthMethod = "totp";
+        openManager();
+        return true;
+      }
+      if (!(await managerPinOk(pin))) return false;
+      state.mgrAuthMethod = "pin";
       openManager();
       return true;
-    });
+    }, C.pinLength, { allowTotp });
   });
   if ($("btnBannerPin")) {
     $("btnBannerPin").addEventListener("click", () => {
-      Keypad.open("New manager PIN", async pin => {
-        if (pin === null) return;
-        await setManagerPin(pin);
-        toast("Manager PIN changed");
-        renderSettings();
-        return true;
+      requireMgrPinElevation(() => {
+        Keypad.open("New manager PIN", async pin => {
+          if (pin === null) return;
+          await setManagerPin(pin);
+          toast("Manager PIN changed");
+          renderSettings();
+          return true;
+        });
       });
     });
   }
   function openManager() {
+    if (!state.mgrAuthMethod) state.mgrAuthMethod = "pin";
     state.mgrOpen = true; state.busy = true; resetStreak(); resetLiveness();
     state.enFilter = "all"; state.stFilter = "all"; state.logFilter = "all";
     if ($("enSearch")) $("enSearch").value = "";
@@ -1148,7 +1333,9 @@
   function closeManager() {
     stopTest();
     if (keyScan.open) closeKeyScanner();
+    if (typeof closeAttTotpSheet === "function") closeAttTotpSheet();
     state.mgrOpen = false; state.busy = false;
+    state.mgrAuthMethod = null;
     $("mgr").classList.remove("open"); $("kiosk").classList.add("open");
     hideCard();
     updateKioskHud();
@@ -2060,7 +2247,14 @@
       toast(who && who.rejected ? "This person is blocked (same-name conflict on server)." : "This person is switched off. Switch them on in the Staff tab first.", true, 4500);
       return;
     }
-    const p = await punch(state.manualStaff, "manual", null, null, direction, "manager entry");
+    const p = await punch(
+      state.manualStaff,
+      "manual",
+      null,
+      null,
+      direction,
+      state.mgrAuthMethod === "totp" ? "manager entry (totp)" : "manager entry"
+    );
     clearTimeout(state.cardTimer); $("card").className = "card hidden"; state.busy = true;   // stay in manager
     $("manual").classList.remove("open");
     if (p) toast(`Manual ${direction.toUpperCase()} saved for ${p.staffName}`);
@@ -2086,6 +2280,11 @@
     const hasKey = !!(await DBX.getMeta("apiKey", ""));
     if ($("setKey")) $("setKey").placeholder = hasKey ? "Saved. Type a new key to replace it" : "Station key for this tablet";
     if ($("setKeyScan")) $("setKeyScan").hidden = !window.BarcodeDetector;   // scanning needs the browser's QR reader
+    if ($("mgrTotpBadge")) {
+      $("mgrTotpBadge").textContent = state.mgrTotpActive
+        ? "Authenticator: Active (SHA-256, 30s)"
+        : (state.mgrTotpRemote ? "Authenticator: Cloud active (30s)" : "Authenticator: Not set");
+    }
     $("setInfo").textContent = [
       `version ${C.version} · face backend ${Face.backend} · detector ${Face.detector} · landmarks ${Face.landmarks} · models ${Face.ready ? "ready" : "loading"}`,
       `roster ${state.staff.size} staff · ${state.faces.length} raw vectors on device · redacted 1:N ${state.redactedMode ? "ON" : "off"} · ${pending} punches pending`,
@@ -2195,6 +2394,10 @@
     return /^[A-Za-z0-9_-]{2,16}$/.test(c) ? c : "another site";   // never echo arbitrary payload text
   };
   async function applyKeyPayload(raw) {
+    if (state.mgrAuthMethod === "totp") {
+      toast("Confirm 4-digit manager PIN first", true);
+      return { ok: false, reason: "pin-required" };
+    }
     const text = String(raw == null ? "" : raw).trim();
     let key = text;
     let newSite = "";
@@ -2234,7 +2437,7 @@
     else autoRoster(true);
     return { ok: true, site: state.site, siteChanged: !!newSite };
   }
-  if ($("setKeySave")) $("setKeySave").addEventListener("click", () => applyKeyPayload($("setKey").value));
+  if ($("setKeySave")) $("setKeySave").addEventListener("click", () => requireMgrPinElevation(() => { applyKeyPayload($("setKey").value); }));
 
   // ----- station key QR scanner (only where the browser has BarcodeDetector) -----
   // The scanner takes the camera for itself: the kiosk / enrol stream is stopped first and started
@@ -2328,13 +2531,267 @@
       if (keyScan.session === session) closeKeyScanner("Scanner could not start: " + ((e && (e.message || e.name)) || "camera error"), true);
     }
   }
-  if ($("setKeyScan")) $("setKeyScan").addEventListener("click", () => openKeyScanner());
+  if ($("setKeyScan")) $("setKeyScan").addEventListener("click", () => requireMgrPinElevation(() => openKeyScanner()));
   if ($("keyScanCancel")) $("keyScanCancel").addEventListener("click", () => closeKeyScanner());
   $("setRoster").addEventListener("click", () => refreshRoster(false));
   $("setRestore").addEventListener("click", () => refreshRoster(true));
   $("setMgrPin").addEventListener("click", () => {
-    Keypad.open("New manager PIN", async pin => { if (pin === null) return; await setManagerPin(pin); toast("Manager PIN changed"); renderSettings(); return true; });
+    requireMgrPinElevation(() => {
+      Keypad.open("New manager PIN", async pin => { if (pin === null) return; await setManagerPin(pin); toast("Manager PIN changed"); renderSettings(); return true; });
+    });
   });
+
+  // ----- Manager Authenticator Setup Sheet (#totpSheet) -----
+  let _pendingAttTotpSecret = "";
+  let _attTotpCopyTimer = null;
+  let _attTotpCopied = "";
+  let _attTotpBusy = false;
+  function clearAttTotpSecrets() {
+    _pendingAttTotpSecret = "";
+    if (_attTotpCopyTimer) { clearTimeout(_attTotpCopyTimer); _attTotpCopyTimer = null; }
+    _attTotpCopied = "";
+    if ($("attTotpQrWrap")) $("attTotpQrWrap").innerHTML = "";
+    if ($("attTotpSecretTxt")) $("attTotpSecretTxt").textContent = "";
+    if ($("attTotpConfirmInput")) $("attTotpConfirmInput").value = "";
+  }
+  function closeAttTotpSheet() {
+    clearAttTotpSecrets();
+    if ($("attTotpReadout")) $("attTotpReadout").textContent = "";
+    if ($("totpSheet")) $("totpSheet").classList.remove("open");
+  }
+  async function renderAttTotpSheet(generateFresh) {
+    if (typeof AttTotp === "undefined") {
+      toast("Authenticator engine unavailable", true);
+      return;
+    }
+    const existing = await DBX.getMeta("mgrTotpKey", null);
+    const hasActive = Boolean(existing && existing.active && existing.key);
+    if ($("attTotpActiveBox")) $("attTotpActiveBox").hidden = !hasActive;
+    if (hasActive && $("attTotpMeta")) {
+      const pend = await DBX.getMeta("mgrTotpPendingSync", null);
+      const revTxt = "Rev " + (existing.rev || 1);
+      $("attTotpMeta").textContent = pend ? (revTxt + " · Pending cloud sync") : (revTxt + " · Synced with cloud");
+    } else if (!hasActive && state.mgrTotpRemote && $("attTotpActiveBox") && $("attTotpMeta")) {
+      $("attTotpActiveBox").hidden = false;
+      $("attTotpMeta").textContent = "Cloud-active across site tablets · Generate a new key below to rotate on all tablets";
+    }
+    if (generateFresh || (!hasActive && !state.mgrTotpRemote && !_pendingAttTotpSecret)) {
+      _pendingAttTotpSecret = AttTotp.generateSecret();
+    }
+    const showEnroll = Boolean(_pendingAttTotpSecret);
+    if (showEnroll) {
+      const siteLabel = (C.sites[state.site] || {}).name || state.site;
+      const uri = AttTotp.buildAttendanceOtpAuthUri({ siteLabel, secretB32: _pendingAttTotpSecret });
+      if ($("attTotpQrWrap")) {
+        $("attTotpQrWrap").innerHTML = AttTotp.encodeQrSvg(uri);
+        $("attTotpQrWrap").hidden = false;
+      }
+      if ($("attTotpSecretTxt")) $("attTotpSecretTxt").textContent = AttTotp.formatSecretGrouped(_pendingAttTotpSecret);
+      if ($("attTotpSecretRow")) $("attTotpSecretRow").hidden = false;
+      if ($("attTotpCodeLbl")) $("attTotpCodeLbl").hidden = false;
+      if ($("attTotpConfirmInput")) $("attTotpConfirmInput").value = "";
+      if ($("attTotpActivateBtn")) $("attTotpActivateBtn").hidden = false;
+      if ($("attTotpGenBtn")) $("attTotpGenBtn").hidden = true;
+    } else {
+      clearAttTotpSecrets();
+      if ($("attTotpQrWrap")) $("attTotpQrWrap").hidden = true;
+      if ($("attTotpSecretRow")) $("attTotpSecretRow").hidden = true;
+      if ($("attTotpCodeLbl")) $("attTotpCodeLbl").hidden = true;
+      if ($("attTotpActivateBtn")) $("attTotpActivateBtn").hidden = true;
+      if ($("attTotpGenBtn")) $("attTotpGenBtn").hidden = false;
+    }
+    if ($("attTotpRevokeBtn")) $("attTotpRevokeBtn").hidden = !(hasActive || state.mgrTotpRemote);
+    if ($("attTotpReadout")) $("attTotpReadout").textContent = "";
+  }
+  async function openAttTotpSheet() {
+    if (state.defaultPin) {
+      toast("Change the default 9999 manager PIN before setting up Authenticator", true, 4500);
+      return;
+    }
+    await renderAttTotpSheet(false);
+    if ($("totpSheet")) $("totpSheet").classList.add("open");
+  }
+  if ($("setMgrTotp")) {
+    $("setMgrTotp").addEventListener("click", () => {
+      requireMgrPinElevation(() => { openAttTotpSheet(); });
+    });
+  }
+  if ($("attTotpCloseBtn")) $("attTotpCloseBtn").addEventListener("click", closeAttTotpSheet);
+  if ($("attTotpGenBtn")) {
+    $("attTotpGenBtn").addEventListener("click", async () => {
+      if (state.defaultPin) {
+        toast("Change the default 9999 manager PIN first", true);
+        return;
+      }
+      await renderAttTotpSheet(true);
+    });
+  }
+  if ($("attTotpCopyBtn")) {
+    $("attTotpCopyBtn").addEventListener("click", async () => {
+      if (!_pendingAttTotpSecret || !navigator.clipboard || !navigator.clipboard.writeText) return;
+      try {
+        const copied = _pendingAttTotpSecret;
+        await navigator.clipboard.writeText(copied);
+        _attTotpCopied = copied;
+        if ($("attTotpReadout")) $("attTotpReadout").textContent = "Key copied to clipboard (clears in 30s).";
+        if (_attTotpCopyTimer) clearTimeout(_attTotpCopyTimer);
+        _attTotpCopyTimer = setTimeout(() => {
+          if (navigator.clipboard && navigator.clipboard.readText && navigator.clipboard.writeText) {
+            navigator.clipboard.readText().then(cur => {
+              if (String(cur || "").trim() === copied) return navigator.clipboard.writeText("");
+            }).catch(() => {});
+          }
+        }, 30000);
+      } catch (_) {
+        toast("Clipboard unavailable; scan the QR code or copy manually", true);
+      }
+    });
+  }
+  if ($("attTotpActivateBtn")) {
+    $("attTotpActivateBtn").addEventListener("click", async () => {
+      if (_attTotpBusy) return;
+      if (state.mgrAuthMethod === "totp") {
+        toast("Confirm 4-digit manager PIN first", true);
+        return;
+      }
+      if (state.defaultPin) {
+        toast("Change the default 9999 manager PIN first", true);
+        return;
+      }
+      const sec = _pendingAttTotpSecret;
+      const code = String(($("attTotpConfirmInput") && $("attTotpConfirmInput").value) || "").replace(/\D+/g, "");
+      if (!sec || code.length !== 6) {
+        if ($("attTotpReadout")) $("attTotpReadout").textContent = "Enter the 6-digit code shown in your Authenticator app.";
+        return;
+      }
+      _attTotpBusy = true;
+      $("attTotpActivateBtn").disabled = true;
+      try {
+        const vr = await AttTotp.verifyWindow(sec, code, { algorithm: "SHA-256", digits: 6, period: 30 });
+        if (!vr.ok) {
+          if ($("attTotpReadout")) $("attTotpReadout").textContent = "Code did not match. Check device clock and try again.";
+          return;
+        }
+        const prev = await DBX.getMeta("mgrTotpKey", null);
+        const storedRev = Number(await DBX.getMeta("mgrTotpRev", 0));
+        const nextRev = Math.max(storedRev, Number((prev && prev.rev) || 0), 0) + 1;
+        const nowIso = new Date().toISOString();
+        const hmacKey = await AttTotp.importHmacKey(sec, "SHA-256");
+        await DBX.setMeta("mgrTotpRev", nextRev);
+        await DBX.setMeta("mgrTotpKey", {
+          key: hmacKey,
+          active: true,
+          algorithm: "SHA-256",
+          digits: 6,
+          period: 30,
+          lastUsedStep: vr.matchedStep,
+          rev: nextRev,
+          enrolledAt: nowIso,
+          updatedAt: nowIso,
+        });
+        await clearMgrTotpLock();
+        const acctLabel = ((C.sites[state.site] || {}).name || state.site) + " Manager";
+        let synced = false;
+        let staleSrvRev = 0;
+        if (navigator.onLine && (await Sync.ready())) {
+          try {
+            const er = await Sync.totpEnroll({
+              subjectName: acctLabel,
+              secret: sec,
+              algorithm: "SHA-256",
+              digits: 6,
+              period: 30,
+              initialStep: vr.matchedStep,
+              rev: nextRev,
+            });
+            if (er && er.ok && er.applied !== false) synced = true;
+            else if (er && er.stale_rev && Number(er.rev || 0) > 0) staleSrvRev = Number(er.rev);
+          } catch (_) {}
+        }
+        if (staleSrvRev > 0) {
+          await DBX.setMeta("mgrTotpRev", staleSrvRev);
+          await DBX.delMeta("mgrTotpKey");
+          await DBX.delMeta("mgrTotpPendingSync");
+          state.mgrTotpActive = false;
+          clearAttTotpSecrets();
+          await Sync.flushTotpQueue().catch(() => {});
+          await loadData();
+          await renderSettings();
+          await renderAttTotpSheet(false);
+          toast("Server holds newer Authenticator revision (" + staleSrvRev + "). Rotate key again.", true, 5000);
+          return;
+        }
+        if (synced) {
+          await DBX.delMeta("mgrTotpPendingSync");
+          await DBX.setMeta("mgrHasRemoteTotp", true);
+          state.mgrTotpRemote = true;
+        } else {
+          const wrapped = await AttTotp.wrapPendingEnrollSecret(sec);
+          await DBX.setMeta("mgrTotpPendingSync", {
+            op: "enroll",
+            subjectName: acctLabel,
+            initialStep: vr.matchedStep,
+            rev: nextRev,
+            aesKey: wrapped.aesKey,
+            iv: wrapped.iv,
+            ct: wrapped.ct,
+            updatedAt: nowIso,
+          });
+        }
+        clearAttTotpSecrets();
+        state.mgrTotpActive = true;
+        await renderSettings();
+        await renderAttTotpSheet(false);
+        toast(synced ? "Manager Authenticator activated and synced" : "Manager Authenticator activated offline (will sync)");
+      } finally {
+        _attTotpBusy = false;
+        if ($("attTotpActivateBtn")) $("attTotpActivateBtn").disabled = false;
+      }
+    });
+  }
+  if ($("attTotpRevokeBtn")) {
+    $("attTotpRevokeBtn").addEventListener("click", async () => {
+      if (_attTotpBusy) return;
+      if (state.mgrAuthMethod === "totp") {
+        toast("Confirm 4-digit manager PIN first", true);
+        return;
+      }
+      _attTotpBusy = true;
+      $("attTotpRevokeBtn").disabled = true;
+      try {
+        const prev = await DBX.getMeta("mgrTotpKey", null);
+        const storedRev = Number(await DBX.getMeta("mgrTotpRev", 0));
+        const nextRev = Math.max(storedRev, Number((prev && prev.rev) || 0), 0) + 1;
+        await DBX.setMeta("mgrTotpRev", nextRev);
+        await DBX.delMeta("mgrTotpKey");
+        await DBX.delMeta("mgrHasRemoteTotp");
+        await DBX.delMeta("mgrTotpBurnQueue");
+        await clearMgrTotpLock();
+        state.mgrTotpActive = false;
+        state.mgrTotpRemote = false;
+        let synced = false;
+        if (navigator.onLine && (await Sync.ready())) {
+          try {
+            const rr = await Sync.totpRevoke(nextRev);
+            if (rr && rr.ok && rr.applied !== false) synced = true;
+            else if (rr && rr.stale_rev && Number(rr.rev || 0) > 0) await DBX.setMeta("mgrTotpRev", Number(rr.rev));
+          } catch (_) {}
+        }
+        if (synced) {
+          await DBX.delMeta("mgrTotpPendingSync");
+        } else {
+          await DBX.setMeta("mgrTotpPendingSync", { op: "revoke", rev: nextRev, updatedAt: new Date().toISOString() });
+        }
+        clearAttTotpSecrets();
+        await renderSettings();
+        await renderAttTotpSheet(false);
+        toast("Manager Authenticator revoked");
+      } finally {
+        _attTotpBusy = false;
+        if ($("attTotpRevokeBtn")) $("attTotpRevokeBtn").disabled = false;
+      }
+    });
+  }
   $("setFull").addEventListener("click", () => { const el = document.documentElement; (el.requestFullscreen || el.webkitRequestFullscreen || (() => {})).call(el); });
   function calibrationReport() { return Face.calibration(usableFaces(), staffNames(), state.threshold); }
   $("setCalib").addEventListener("click", () => {
@@ -2354,10 +2811,12 @@
     ];
     $("calibOut").textContent = lines.join("\n");
   });
-  $("setReset").addEventListener("click", async () => {
-    const n = await DBX.unsyncedCount();
-    if (!confirm(`Erase ALL data on this tablet (${n} unsynced punches will be lost)?`)) return;
-    await DBX.wipe(); location.reload();
+  $("setReset").addEventListener("click", () => {
+    requireMgrPinElevation(async () => {
+      const n = await DBX.unsyncedCount();
+      if (!confirm(`Erase ALL data on this tablet (${n} unsynced punches will be lost)?`)) return;
+      await DBX.wipe(); location.reload();
+    });
   });
 
   // ---------- sync indicator ----------
@@ -2490,7 +2949,8 @@
       selectEnrol, captureSample, saveEnrolment, renderLog, poseSvg, enrolFrame,
       setEnrolConsent: v => { $("enConsent").checked = v; renderSamples(); },
       setEnrolPin: async pin => { state.enrol.pin = { pin, hash: await sha256(pin) }; renderSamples(); },
-      setManagerPin, managerPinOk,
+      setManagerPin, managerPinOk, verifyMgrTotpCode, openAttTotpSheet, closeAttTotpSheet, requireMgrPinElevation,
+      totp: typeof AttTotp !== "undefined" ? AttTotp : null,
       setLiveness: async v => { await DBX.setMeta("liveness", v); state.liveness = v; resetStreak(); resetLiveness(); },
       recordLivenessSample: entry => { state.livenessHist.push(entry); },
       resetLiveness,

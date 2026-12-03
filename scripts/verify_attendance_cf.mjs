@@ -39,7 +39,7 @@ async function main() {
     cwd: ROOT,
     encoding: 'utf8',
   });
-  assert.match(dryOut, /Staged 29 allowlisted public files/);
+  assert.match(dryOut, /Staged 30 allowlisted public files/);
   const dist = path.join(ROOT, '.cf-dist');
   for (const forbidden of [
     'wrangler.toml',
@@ -52,25 +52,26 @@ async function main() {
   ]) {
     assert.equal(fs.existsSync(path.join(dist, forbidden)), false, `Forbidden file staged: ${forbidden}`);
   }
-  console.log('[PASS] Attendance deploy_cf.mjs --dry stages exact 29 allowlisted files');
+  console.log('[PASS] Attendance deploy_cf.mjs --dry stages exact 30 allowlisted files');
 
-  // 2. Lockstep v0.8.3 parity & sw.js reset.html exclusion
+  // 2. Lockstep v0.9.0 parity & sw.js reset.html exclusion
   const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
   const idxSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const cssSrc = fs.readFileSync(path.join(ROOT, 'css', 'att.css'), 'utf8');
   const cfgSrc = fs.readFileSync(path.join(ROOT, 'js', 'config.js'), 'utf8');
   const manSrc = fs.readFileSync(path.join(ROOT, 'manifest.webmanifest'), 'utf8');
-  assert.match(swSrc, /const CACHE = "bhfatt-v0\.8\.3";/);
-  assert.match(cfgSrc, /version:\s*"0\.8\.3"/);
-  assert.match(idxSrc, /manifest\.webmanifest\?v=0\.8\.3/);
-  assert.match(idxSrc, /js\/app\.js\?v=0\.8\.3/);
+  assert.match(swSrc, /const CACHE = "bhfatt-v0\.9\.0";/);
+  assert.match(cfgSrc, /version:\s*"0\.9\.0"/);
+  assert.match(idxSrc, /manifest\.webmanifest\?v=0\.9\.0/);
+  assert.match(idxSrc, /js\/app\.js\?v=0\.9\.0/);
+  assert.match(idxSrc, /js\/totp\.js\?v=0\.9\.0/);
   assert.match(idxSrc, /class="pwa-status-bar-surface"/);
   assert.match(cssSrc, /--ios-pwa-top-clear/);
-  assert.match(manSrc, /icon\.svg\?v=0\.8\.3/);
+  assert.match(manSrc, /icon\.svg\?v=0\.9\.0/);
   const shellSlice = swSrc.slice(swSrc.indexOf('const SHELL'), swSrc.indexOf('];', swSrc.indexOf('const SHELL')));
   assert.equal(shellSlice.includes('reset.html'), false, 'reset.html must NOT be in sw.js SHELL');
   assert.match(swSrc, /url\.pathname\.endsWith\("\/reset\.html"\)/, 'sw.js fetch must bypass /reset.html');
-  console.log('[PASS] Attendance v0.8.3 lockstep parity, iOS status-bar surface & reset.html SW exclusion');
+  console.log('[PASS] Attendance v0.9.0 lockstep parity, iOS status-bar surface & reset.html SW exclusion');
 
   // 3. Worker allowlist & quarantine checks
   const env = {

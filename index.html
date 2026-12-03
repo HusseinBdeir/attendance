@@ -8,10 +8,10 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Attendance">
-<link rel="manifest" href="manifest.webmanifest?v=0.8.3">
-<link rel="icon" type="image/svg+xml" href="icon.svg?v=0.8.3">
-<link rel="apple-touch-icon" href="icon-180.png?v=0.8.3">
-<link rel="stylesheet" href="css/att.css?v=0.8.3">
+<link rel="manifest" href="manifest.webmanifest?v=0.9.0">
+<link rel="icon" type="image/svg+xml" href="icon.svg?v=0.9.0">
+<link rel="apple-touch-icon" href="icon-180.png?v=0.9.0">
+<link rel="stylesheet" href="css/att.css?v=0.9.0">
 <script id="pre">(function(){try{if((window.navigator&&window.navigator.standalone)||(window.matchMedia&&window.matchMedia('(display-mode: standalone)').matches))document.documentElement.classList.add('ios-standalone');}catch(_){}})();</script>
 </head>
 <body class="loading">
@@ -125,6 +125,10 @@
       </div>
       <div id="kpTitle" class="kpTitle">Enter PIN</div>
       <div id="kpSub" class="kpSub">Enter your 4-digit security code</div>
+    </div>
+    <div id="kpModeBar" class="kpModeBar" hidden>
+      <button id="kpModePin" type="button" class="on">4-Digit PIN</button>
+      <button id="kpModeTotp" type="button">6-Digit Code</button>
     </div>
     <div id="kpDots" class="kpDots"></div>
     <div class="kpGrid">
@@ -377,11 +381,13 @@
 
       <div class="surfaceCard settingsCard">
         <div class="cardTitle">Security &amp; Device Maintenance</div>
-        <p class="muted settingsDesc">Protect manager administration with a custom 4-digit PIN. Resetting wipes local storage on this tablet only.</p>
+        <p class="muted settingsDesc">Protect manager administration with a custom 4-digit PIN and optional offline 30s Authenticator codes. Resetting wipes local storage on this tablet only.</p>
         <div class="row">
           <button id="setMgrPin" class="btn">Change manager PIN</button>
+          <button id="setMgrTotp" class="btn">Authenticator</button>
           <button id="setReset" class="btn danger">Reset device</button>
         </div>
+        <p id="mgrTotpBadge" class="muted settingsDesc">Authenticator: Not set</p>
       </div>
 
       <div id="migrateFlushCard" class="surfaceCard settingsCard" hidden>
@@ -437,6 +443,33 @@
   </div>
 </section>
 
+<!-- Manager Authenticator TOTP Setup Sheet (#totpSheet) -->
+<section id="totpSheet" class="sheet">
+  <div class="sheetBox">
+    <div id="attTotpTitle" class="kpTitle">Manager Authenticator</div>
+    <div id="attTotpSub" class="kpSub">Scan with ISABI Authenticator for offline 30s unlock codes.</div>
+    <div id="attTotpActiveBox" class="totpActiveBox" hidden>
+      <div id="attTotpStatus">Active (SHA-256, 30s)</div>
+      <div id="attTotpMeta" class="muted"></div>
+    </div>
+    <div id="attTotpQrWrap" class="totpQrWrap" hidden></div>
+    <div id="attTotpSecretRow" class="totpSecretRow" hidden>
+      <code id="attTotpSecretTxt" class="totpSecret"></code>
+      <button id="attTotpCopyBtn" class="btn small" type="button">Copy Key</button>
+    </div>
+    <label id="attTotpCodeLbl" class="totpCodeLbl" hidden>Enter 6-digit code to activate
+      <input id="attTotpConfirmInput" type="text" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="000000">
+    </label>
+    <div id="attTotpReadout" class="kpSub"></div>
+    <div class="row manualActions">
+      <button id="attTotpGenBtn" class="btn" type="button" hidden>Rotate Key</button>
+      <button id="attTotpActivateBtn" class="btn primary" type="button" hidden>Activate</button>
+      <button id="attTotpRevokeBtn" class="btn danger" type="button" hidden>Revoke</button>
+      <button id="attTotpCloseBtn" class="btn ghost" type="button">Close</button>
+    </div>
+  </div>
+</section>
+
 <!-- notification & action center sheet -->
 <section id="notifSheet" class="sheet">
   <div class="sheetBox wide notifSheetBox">
@@ -461,11 +494,12 @@
 <canvas id="snap" hidden></canvas>
 
 <script src="vendor/face-api.js"></script>
-<script src="js/config.js?v=0.8.3"></script>
-<script src="js/endpoints.js?v=0.8.3"></script>
-<script src="js/db.js?v=0.8.3"></script>
-<script src="js/face.js?v=0.8.3"></script>
-<script src="js/sync.js?v=0.8.3"></script>
-<script src="js/app.js?v=0.8.3"></script>
+<script src="js/config.js?v=0.9.0"></script>
+<script src="js/endpoints.js?v=0.9.0"></script>
+<script src="js/db.js?v=0.9.0"></script>
+<script src="js/totp.js?v=0.9.0"></script>
+<script src="js/face.js?v=0.9.0"></script>
+<script src="js/sync.js?v=0.9.0"></script>
+<script src="js/app.js?v=0.9.0"></script>
 </body>
 </html>

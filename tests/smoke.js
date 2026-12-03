@@ -7,6 +7,32 @@
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
+const nodeCrypto = require("crypto");
+
+function mockDecodeBase32(raw) {
+  const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const cleaned = String(raw || "").toUpperCase().replace(/[\s-]+/g, "").replace(/=+$/g, "");
+  const out = Buffer.alloc(Math.floor((cleaned.length * 5) / 8));
+  let bits = 0, val = 0, idx = 0;
+  for (let i = 0; i < cleaned.length; i++) {
+    const v = alpha.indexOf(cleaned[i]);
+    if (v < 0) return null;
+    val = (val << 5) | v;
+    bits += 5;
+    if (bits >= 8) { out[idx++] = (val >>> (bits - 8)) & 0xff; bits -= 8; }
+  }
+  return out.subarray(0, idx);
+}
+function mockTotpAtStep(secretB32, step) {
+  const key = mockDecodeBase32(secretB32);
+  const cnt = Buffer.alloc(8);
+  cnt.writeUInt32BE(Math.floor(step / 0x100000000), 0);
+  cnt.writeUInt32BE(step >>> 0, 4);
+  const sig = nodeCrypto.createHmac("sha256", key).update(cnt).digest();
+  const off = sig[sig.length - 1] & 0x0f;
+  const code = ((sig[off] & 0x7f) << 24) | ((sig[off + 1] & 0xff) << 16) | ((sig[off + 2] & 0xff) << 8) | (sig[off + 3] & 0xff);
+  return String(code % 1000000).padStart(6, "0");
+}
 
 // playwright-core lookup, same on every PC (no OneDrive, no per-user paths):
 // PLAYWRIGHT_CORE, this repo, any sibling ~/bhfirms/<repo>/node_modules, the shared
@@ -121,7 +147,8 @@ async function waitFor(page, fn, arg, timeout) {
   // v0.6.0: staffActive = id -> false for a person switched off (the last switch to arrive stands),
   // staffSeen = every staff item a sync carried, rosterBodies = every roster request, validKeys = station keys accepted.
   const server = { punches: new Map(), faces: new Map(), facesSeen: [], calls: [], delayMs: 0, disableVerify: false, staffAdded: new Map(), rejectStaff: false, rejectStaffSameName: false, rejectPunchIds: new Set(),
-    staffActive: new Map(), staffSeen: [], rosterBodies: [], validKeys: new Set(["k"]), rosterDelayMs: 0 };
+    staffActive: new Map(), staffSeen: [], rosterBodies: [], validKeys: new Set(["k"]), rosterDelayMs: 0,
+    totp: new Map(), totpFail: { count: 0, lockedUntil: 0 } };
   const roster = [
     { id: "11111111-1111-1111-1111-111111111111", name: "Alice A", officialName: "Alice Abbas" },
     { id: "22222222-2222-2222-2222-222222222222", name: "Bilal B", officialName: "Bilal Baz" },
@@ -284,6 +311,80 @@ async function waitFor(page, fn, arg, timeout) {
         }
         return route.fulfill({ contentType: "application/json", body: JSON.stringify({ ok: true, matched: true, staffId: best.staffId, weak: best.dist > 0.45 }) });
       }
+    }
+    if (body.op === "totp_enroll") {
+      const subId = String(body.subjectId || "mgr");
+      const rev = Number(body.rev || 1);
+      const cur = server.totp.get(subId);
+      const curRev = cur ? Number(cur.rev || 0) : 0;
+      if (cur && (rev < curRev || (!cur.active && rev <= curRev))) {
+        return route.fulfill({ contentType: "application/json", body: JSON.stringify({ ok: true, applied: false, stale_rev: true, rev: curRev }) });
+      }
+      server.totp.set(subId, {
+        subjectId: subId,
+        subjectName: String(body.subjectName || "Manager"),
+        secret: String(body.secret || ""),
+        active: true,
+        rev,
+        lastUsedStep: Number(body.initialStep || 0),
+      });
+      server.totpFail = { count: 0, lockedUntil: 0 };
+      return route.fulfill({ contentType: "application/json", body: JSON.stringify({ ok: true, applied: true, subjectId: subId, rev }) });
+    }
+    if (body.op === "totp_revoke") {
+      const subId = String(body.subjectId || "mgr");
+      const rev = Number(body.rev || 2);
+      const cur = server.totp.get(subId);
+      const curRev = cur ? Number(cur.rev || 0) : 0;
+      if (cur && rev > 0 && rev < curRev) {
+        return route.fulfill({ contentType: "application/json", body: JSON.stringify({ ok: true, applied: false, stale_rev: true, rev: curRev }) });
+      }
+      const nextRev = Math.max(rev || 1, curRev + 1);
+      server.totp.set(subId, { subjectId: subId, subjectName: (cur && cur.subjectName) || "Manager", secret: "", active: false, rev: nextRev, lastUsedStep: (cur && cur.lastUsedStep) || 0 });
+      return route.fulfill({ contentType: "application/json", body: JSON.stringify({ ok: true, applied: true, subjectId: subId, active: false, rev: nextRev }) });
+    }
+    if (body.op === "totp_status") {
+      const list = [...server.totp.values()].map(r => ({ subjectId: r.subjectId, subjectName: r.subjectName, active: r.active, rev: r.rev, lastUsedStep: r.lastUsedStep }));
+      return route.fulfill({ contentType: "application/json", body: JSON.stringify({ ok: true, subjects: list }) });
+    }
+    if (body.op === "totp_burn") {
+      const syncedIds = [];
+      for (const b of (body.burns || [])) {
+        if (!b || !b.id) continue;
+        syncedIds.push(b.id);
+        const rec = server.totp.get(String(b.subjectId || "mgr"));
+        const ustep = Number(b.usedStep || b.step || 0);
+        if (rec && ustep > Number(rec.lastUsedStep || 0)) rec.lastUsedStep = ustep;
+      }
+      const list = [...server.totp.values()].map(r => ({ subjectId: r.subjectId, subjectName: r.subjectName, active: r.active, rev: r.rev, lastUsedStep: r.lastUsedStep }));
+      return route.fulfill({ contentType: "application/json", body: JSON.stringify({ ok: true, syncedIds, serverState: list }) });
+    }
+    if (body.op === "totp_verify") {
+      if (Date.now() < server.totpFail.lockedUntil) {
+        return route.fulfill({ status: 429, contentType: "application/json", body: JSON.stringify({ ok: false, matched: false, reason: "locked", retryAfterSec: Math.max(1, Math.ceil((server.totpFail.lockedUntil - Date.now()) / 1000)) }) });
+      }
+      const subId = String(body.subjectId || "mgr");
+      const rec = server.totp.get(subId);
+      if (!rec || !rec.active || !rec.secret) {
+        server.totpFail.count++;
+        if (server.totpFail.count >= 5) server.totpFail.lockedUntil = Date.now() + 60000;
+        return route.fulfill({ contentType: "application/json", body: JSON.stringify({ ok: true, matched: false, reason: "invalid" }) });
+      }
+      const baseStep = Math.floor(Date.now() / 30000);
+      let matchedStep = null;
+      for (const off of [-1, 0, 1]) {
+        const st = baseStep + off;
+        if (mockTotpAtStep(rec.secret, st) === String(body.code || "")) { matchedStep = st; break; }
+      }
+      if (!matchedStep || matchedStep <= Number(rec.lastUsedStep || 0)) {
+        server.totpFail.count++;
+        const locked = server.totpFail.count >= 5;
+        if (locked) server.totpFail.lockedUntil = Date.now() + 60000;
+        return route.fulfill({ status: locked ? 429 : 200, contentType: "application/json", body: JSON.stringify({ ok: !locked, matched: false, reason: locked ? "locked" : (matchedStep ? "replayed" : "invalid"), retryAfterSec: locked ? 60 : undefined }) });
+      }
+      rec.lastUsedStep = matchedStep;
+      server.totpFail = { count: 0, lockedUntil: 0 };
+      return route.fulfill({ contentType: "application/json", body: JSON.stringify({ ok: true, matched: true, subjectId: subId, subjectName: rec.subjectName, usedStep: matchedStep }) });
     }
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: false, error: "bad op" }) });
   });
@@ -2181,12 +2282,239 @@ async function waitFor(page, fn, arg, timeout) {
       packAndCss);
   }
 
+  // 26. v0.9.0 Manager TOTP Authenticator (offline RFC 6238 SHA-256 + auth/js/totp.js compat + step-up guard)
+  {
+    const authTotpSrc = fs.readFileSync(path.join(ROOT, "..", "auth", "js", "totp.js"), "utf8");
+    await page.addScriptTag({ content: authTotpSrc });
+    await page.evaluate(async () => {
+      await ATT_TEST.setManagerPin("9999");
+      ATT_TEST.state.defaultPin = true;
+      await ATT_TEST.db.delMeta("mgrPinHash");
+      await ATT_TEST.loadData();
+    });
+
+    // Block enrollment while default 9999 PIN is still set
+    await page.evaluate(() => ATT_TEST.openManager());
+    await page.evaluate(() => ATT_TEST.openAttTotpSheet());
+    const blockedOnDefaultPin = await page.evaluate(() => !document.querySelector("#totpSheet").classList.contains("open"));
+    check("26a. NEGATIVE: default 9999 Manager PIN blocked from enrolling Authenticator", blockedOnDefaultPin);
+
+    // Set custom manager PIN 4321 and enroll offline (online mock disabled via navigator.onLine spoofing not needed if offline test is tested directly, wait: test offline wrap then flush!)
+    await page.evaluate(async () => { await ATT_TEST.setManagerPin("4321"); await ATT_TEST.loadData(); });
+    await page.click('[data-tab="settings"]');
+    await page.click("#setMgrTotp");
+    await page.waitForFunction(() => document.querySelector("#totpSheet").classList.contains("open"));
+    const qrInfo = await page.evaluate(async () => {
+      const svg = document.querySelector("#attTotpQrWrap svg");
+      const rawSec = (document.querySelector("#attTotpSecretTxt").textContent || "").replace(/\s+/g, "");
+      const uri = ATT_TEST.totp.buildAttendanceOtpAuthUri({ siteLabel: "La Una", secretB32: rawSec });
+      const parsed = AuthTotp.parseOtpAuthUri(uri);
+      const stepNow = Math.floor(Date.now() / 30000);
+      const prevCode = await AuthTotp.generateTotp(parsed.secret, { algorithm: parsed.algorithm, digits: parsed.digits, period: parsed.period, step: stepNow - 1 });
+      return {
+        hasSvg: Boolean(svg && svg.querySelector("path")),
+        parsedApp: parsed.appKey,
+        parsedAlg: parsed.algorithm,
+        parsedDigits: parsed.digits,
+        parsedPeriod: parsed.period,
+        parsedCat: parsed.category,
+        prevCode,
+      };
+    });
+    check("26b. QR SVG renders and otpauth:// parses cleanly via Authenticator v1.1.0 AuthTotp",
+      qrInfo.hasSvg && qrInfo.parsedApp === "attendance" && qrInfo.parsedAlg === "SHA-256" &&
+      qrInfo.parsedDigits === 6 && qrInfo.parsedPeriod === 30 && qrInfo.parsedCat === "isabi",
+      qrInfo);
+
+    // Activate using stepNow - 1 offline first by clearing apiKey temporarily so offline AES-GCM queue wraps cleanly
+    await page.evaluate(async () => { await ATT_TEST.db.setMeta("apiKey", ""); });
+    await page.fill("#attTotpConfirmInput", qrInfo.prevCode);
+    await page.click("#attTotpActivateBtn");
+    await page.waitForFunction(() => ATT_TEST.state.mgrTotpActive === true);
+    const storageCheck = await page.evaluate(async () => {
+      const rec = await ATT_TEST.db.getMeta("mgrTotpKey", null);
+      const pend = await ATT_TEST.db.getMeta("mgrTotpPendingSync", null);
+      const secretTxtCleared = !(document.querySelector("#attTotpSecretTxt").textContent || "").trim();
+      const lsKeys = Object.keys(localStorage).map(k => String(localStorage.getItem(k) || ""));
+      return {
+        hasKey: Boolean(rec && rec.key instanceof CryptoKey),
+        extractable: rec && rec.key ? rec.key.extractable : null,
+        hasSecretProp: rec ? ("secret" in rec) : true,
+        pendOp: pend && pend.op,
+        pendWrapped: Boolean(pend && pend.aesKey instanceof CryptoKey && pend.aesKey.extractable === false && pend.iv && pend.ct),
+        secretTxtCleared,
+        lsHasSecret: lsKeys.some(v => v.includes("otpauth://totp")),
+      };
+    });
+    check("26c. Activated TOTP stores non-extractable CryptoKey + non-extractable AES-GCM pending wrap (0 plaintext Base32)",
+      storageCheck.hasKey && storageCheck.extractable === false && !storageCheck.hasSecretProp &&
+      storageCheck.pendOp === "enroll" && storageCheck.pendWrapped && storageCheck.secretTxtCleared && !storageCheck.lsHasSecret,
+      storageCheck);
+
+    // Restore station key "k" and flush offline pending enrollment to cloud
+    await page.evaluate(async () => {
+      await ATT_TEST.db.setMeta("apiKey", "k");
+      await ATT_TEST.sync.run("totp-test");
+      ATT_TEST.closeManager();
+    });
+    const syncedEnroll = await page.evaluate(async () => ({
+      pendingLeft: await ATT_TEST.db.getMeta("mgrTotpPendingSync", null),
+      remoteFlag: await ATT_TEST.db.getMeta("mgrHasRemoteTotp", false),
+    }));
+    check("26d. Online sync flushes wrapped offline TOTP enrollment to cloud endpoint",
+      syncedEnroll.pendingLeft === null && syncedEnroll.remoteFlag === true && server.totp.has("mgr"),
+      syncedEnroll);
+
+    // Manager unlock via #btnMgr -> #kpModeTotp (6-Digit Code) -> manual punch stamped "manager entry (totp)"
+    await page.click("#btnMgr");
+    await page.waitForFunction(() => document.querySelector("#keypad").classList.contains("open"));
+    await page.click("#kpModeTotp");
+    const modeUi = await page.evaluate(() => ({
+      mode: ATT_TEST.keypad.mode,
+      dots: document.querySelectorAll("#kpDots i").length,
+      barVisible: !document.querySelector("#kpModeBar").hidden,
+    }));
+    // Compute current 30s step code in Node from server.totp.get("mgr").secret
+    const nodeStepNow = Math.floor(Date.now() / 30000);
+    const curCodeNode = mockTotpAtStep(server.totp.get("mgr").secret, nodeStepNow);
+    for (const d of curCodeNode) await page.click(`#keypad button[data-k="${d}"]`);
+    await page.waitForFunction(() => ATT_TEST.state.mgrOpen === true);
+    const totpSession = await page.evaluate(() => ({
+      mgrOpen: ATT_TEST.state.mgrOpen,
+      mgrAuthMethod: ATT_TEST.state.mgrAuthMethod,
+      dotsResetAfterClose: document.querySelectorAll("#kpDots i").length,
+    }));
+    check("26e. Manager keypad switches to 6-digit mode and unlocks portal via Authenticator code",
+      modeUi.mode === "totp" && modeUi.dots === 6 && modeUi.barVisible &&
+      totpSession.mgrOpen && totpSession.mgrAuthMethod === "totp",
+      { modeUi, totpSession });
+
+    // Record manual punch via #logManual UI under Authenticator session -> stamped "manager entry (totp)"
+    await page.evaluate(async () => {
+      await ATT_TEST.seedStaff([{ id: "totp-staff-1", name: "TOTP Smoke Staff", active: true }]);
+    });
+    await page.click('[data-tab="log"]');
+    await page.click("#logManual");
+    await page.waitForFunction(() => document.querySelector("#manual").classList.contains("open"));
+    await page.click('#mnList div[data-id="totp-staff-1"]');
+    await page.click("#mnIn");
+    await page.waitForFunction(() => !document.querySelector("#manual").classList.contains("open"));
+    const punchNote = await page.evaluate(async () => {
+      const list = await ATT_TEST.recentPunches(5);
+      const hit = list.find(x => x.staffId === "totp-staff-1");
+      return hit ? hit.note : "";
+    });
+    check("26f. Manual punch under Authenticator session stamps note 'manager entry (totp)'",
+      punchNote === "manager entry (totp)", { punchNote });
+
+    // Privilege-escalation guard: while mgrAuthMethod === "totp", clicking #setMgrPin / #setMgrTotp / applyKeyPayload refuses direct mutation and prompts 4-digit PIN
+    await page.click('[data-tab="settings"]');
+    const directKeyBlocked = await page.evaluate(async () => await ATT_TEST.applyKeyPayload("anotherkey12345"));
+    await page.click("#setMgrPin");
+    await page.waitForFunction(() => document.querySelector("#keypad").classList.contains("open"));
+    const stepUpPrompt = await page.evaluate(() => ({
+      title: document.querySelector("#kpTitle").textContent,
+      modeBarHidden: document.querySelector("#kpModeBar").hidden,
+      mode: ATT_TEST.keypad.mode,
+    }));
+    await page.click('#keypad button[data-k="x"]');
+    check("26g. NEGATIVE: privilege escalation blocked without 4-digit Manager PIN confirmation",
+      directKeyBlocked && directKeyBlocked.ok === false && directKeyBlocked.reason === "pin-required" &&
+      stepUpPrompt.title === "Confirm manager PIN" && stepUpPrompt.modeBarHidden === true && stepUpPrompt.mode === "pin",
+      { directKeyBlocked, stepUpPrompt });
+
+    // Confirm Replay Rejection on same curCodeNode + 5-strike persisted lockout
+    const replayRes = await page.evaluate(async code => await ATT_TEST.verifyMgrTotpCode(code, "manager_unlock"), curCodeNode);
+    check("26h. NEGATIVE: Same 30s Authenticator step replay is rejected",
+      replayRes && replayRes.ok === false, replayRes);
+
+    // Offline burn flush -> server rejects replay, THEN 5-strike persisted lockout
+    const burnCodeNext = mockTotpAtStep(server.totp.get("mgr").secret, nodeStepNow + 1);
+    const burnFlushOk = await page.evaluate(async codeNext => {
+      await ATT_TEST.db.setMeta("apiKey", "");
+      const offRes = await ATT_TEST.verifyMgrTotpCode(codeNext, "manager_unlock");
+      await ATT_TEST.db.setMeta("apiKey", "k");
+      await ATT_TEST.sync.run("burn-flush");
+      const burnQLeft = await ATT_TEST.db.getMeta("mgrTotpBurnQueue", []);
+      const srvReplay = await ATT_TEST.verifyMgrTotpCode(codeNext, "manager_unlock");
+      return {
+        offOk: Boolean(offRes && offRes.ok && offRes.mode === "local"),
+        burnQEmpty: Array.isArray(burnQLeft) && burnQLeft.length === 0,
+        srvRejected: Boolean(srvReplay && !srvReplay.ok && srvReplay.reason === "replayed"),
+      };
+    }, burnCodeNext);
+    check("26i. Offline unlock queues mgrTotpBurnQueue, online sync flushes it, and server rejects replayed step",
+      burnFlushOk.offOk && burnFlushOk.burnQEmpty && burnFlushOk.srvRejected, burnFlushOk);
+
+    // 5 bad codes trigger 60s persisted lockout that survives loadData() and rejects valid next-step code
+    const errsBeforeLock = errors.length;
+    const lockTest = await page.evaluate(async nextCode => {
+      const results = [];
+      for (let i = 0; i < 5; i++) results.push(await ATT_TEST.verifyMgrTotpCode("000001", "manager_unlock"));
+      await ATT_TEST.loadData();
+      const validWhileLocked = await ATT_TEST.verifyMgrTotpCode(nextCode, "manager_unlock");
+      return { results, lockUntil: ATT_TEST.state.mgrTotpLockUntil, validWhileLocked };
+    }, mockTotpAtStep(server.totp.get("mgr").secret, nodeStepNow + 2));
+    check("26j. NEGATIVE: 5 wrong Authenticator codes trigger 60s persisted lockout rejecting valid next code",
+      lockTest.lockUntil > Date.now() && lockTest.validWhileLocked && lockTest.validWhileLocked.locked === true,
+      lockTest);
+    const lockErrs = errors.splice(errsBeforeLock);
+    check("26k. deliberate 5-strike cloud lockout logs only expected 429 response",
+      lockErrs.length >= 1 && lockErrs.every(e => /status of 429/.test(e)), lockErrs);
+
+    await page.evaluate(async () => {
+      await ATT_TEST.openManager();
+      ATT_TEST.state.mgrAuthMethod = "pin";
+      await ATT_TEST.openAttTotpSheet();
+    });
+    await page.click("#attTotpRevokeBtn");
+    await page.waitForFunction(() => ATT_TEST.state.mgrTotpActive === false && !document.querySelector("#attTotpActivateBtn").hidden);
+    const afterRev = { srvActive: server.totp.get("mgr") && server.totp.get("mgr").active, srvRev: server.totp.get("mgr") && server.totp.get("mgr").rev };
+    const newCodeForReEnroll = await page.evaluate(async () => {
+      const rawSec = (document.querySelector("#attTotpSecretTxt").textContent || "").replace(/\s+/g, "");
+      const uri = ATT_TEST.totp.buildAttendanceOtpAuthUri({ siteLabel: "La Una", secretB32: rawSec });
+      const parsed = AuthTotp.parseOtpAuthUri(uri);
+      return await AuthTotp.generateTotp(parsed.secret, { algorithm: parsed.algorithm, digits: parsed.digits, period: parsed.period });
+    });
+    await page.fill("#attTotpConfirmInput", newCodeForReEnroll);
+    await page.click("#attTotpActivateBtn");
+    await page.waitForFunction(() => ATT_TEST.state.mgrTotpActive === true);
+    await page.evaluate(async () => { await ATT_TEST.sync.run("re-enroll-verify"); });
+    const reEnrollState = await page.evaluate(async () => ({
+      activeLocal: ATT_TEST.state.mgrTotpActive,
+      localRev: await ATT_TEST.db.getMeta("mgrTotpRev", 0),
+    }));
+    check("26l. Revoke then immediate re-enroll bumps mgrTotpRev cleanly and survives sync without stale_rev wipe",
+      afterRev.srvActive === false && reEnrollState.activeLocal === true && reEnrollState.localRev >= 3 &&
+      server.totp.get("mgr") && server.totp.get("mgr").active === true && server.totp.get("mgr").rev >= 3,
+      { afterRev, reEnrollState, srv: server.totp.get("mgr") });
+
+    // Clean up test records & TOTP state before leftover gate check
+    await page.evaluate(async () => {
+      await ATT_TEST.sync.run("cleanup");
+      await ATT_TEST.db.deleteStaff("totp-staff-1");
+      await ATT_TEST.db.delMeta("mgrTotpKey");
+      await ATT_TEST.db.delMeta("mgrTotpRev");
+      await ATT_TEST.db.delMeta("mgrTotpPendingSync");
+      await ATT_TEST.db.delMeta("mgrTotpBurnQueue");
+      await ATT_TEST.db.delMeta("mgrTotpLock");
+      await ATT_TEST.db.delMeta("mgrHasRemoteTotp");
+      await ATT_TEST.db.delMeta("mgrPinHash");
+      await ATT_TEST.db.setMeta("apiKey", "k");
+      ATT_TEST.closeManager();
+      await ATT_TEST.loadData();
+    });
+    server.totp.clear();
+    server.totpFail = { count: 0, lockedUntil: 0 };
+    server.staffAdded.delete("totp-staff-1");
+  }
+
   const leftover = await page.evaluate(async () => ({
     staff: (await ATT_TEST.db.unsyncedStaff()).length, punches: await ATT_TEST.db.unsyncedCount(), faces: (await ATT_TEST.db.unsyncedFaces()).length,
     key: await ATT_TEST.db.getMeta("apiKey", ""), version: ATT_CONFIG.version,
     flushHiddenOnNonGh: Boolean(document.getElementById("migrateFlushCard")?.hidden),
   }));
-  check("nothing is left queued, flush card is hidden off GitHub Pages, and version is 0.8.3", leftover.staff === 0 && leftover.punches === 0 && leftover.faces === 0 && leftover.key === "k" && leftover.version === "0.8.3" && leftover.flushHiddenOnNonGh === true, leftover);
+  check("nothing is left queued, flush card is hidden off GitHub Pages, and version is 0.9.0", leftover.staff === 0 && leftover.punches === 0 && leftover.faces === 0 && leftover.key === "k" && leftover.version === "0.9.0" && leftover.flushHiddenOnNonGh === true, leftover);
 
   const iosBlurRuntime = await page.evaluate(() => {
     const el = document.querySelector(".pwa-status-bar-surface");

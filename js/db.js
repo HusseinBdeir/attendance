@@ -478,6 +478,32 @@ const DBX = {
   getMeta(k, dflt) { return tx("meta", "readonly", s => s.get(k)).then(r => (r ? r.v : dflt)); },
   setMeta(k, v) { return tx("meta", "readwrite", s => s.put({ k, v })); },
   delMeta(k) { return tx("meta", "readwrite", s => s.delete(k)); },
+  tryConsumeMgrTotpStep(step, baseStep) {
+    const k = "mgrTotpKey";
+    const st = Number(step || 0);
+    const bStep = Number(baseStep || Math.floor(Date.now() / 30000));
+    return openDB().then(db => new Promise((resolve, reject) => {
+      let ok = false;
+      const t = db.transaction("meta", "readwrite");
+      const s = t.objectStore("meta");
+      const g = s.get(k);
+      g.onsuccess = () => {
+        const rec = g.result && g.result.v;
+        if (!rec || !rec.active) return;
+        const rawLast = Number(rec.lastUsedStep || 0);
+        const effLast = (rawLast > 0 && rawLast <= bStep + 2) ? rawLast : 0;
+        if (st <= effLast) return;
+        rec.lastUsedStep = st;
+        rec.lastUsedAt = new Date().toISOString();
+        rec.updatedAt = rec.lastUsedAt;
+        s.put({ k, v: rec });
+        ok = true;
+      };
+      t.oncomplete = () => resolve(ok);
+      t.onerror = () => reject(t.error);
+      t.onabort = () => reject(t.error);
+    }));
+  },
 
   wipe() {
     return openDB().then(db => new Promise((resolve, reject) => {

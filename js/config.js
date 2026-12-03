@@ -5,7 +5,7 @@
 // station key is typed once per tablet in Settings.
 
 const ATT_CONFIG = {
-  version: "0.8.3",
+  version: "0.9.0",
 
   // Site code -> company name (exact: the server matches the staff register on it).
   sites: {
@@ -29,6 +29,8 @@ const ATT_CONFIG = {
   // Wrong PINs: after `pinLockAfter` failures in a row the keypad locks for `pinLockSec`.
   pinLockAfter: 5,
   pinLockSec: 30,
+  totpLockAfter: 5,
+  totpLockSec: 60,
 
   // Face matching (face-api.js 128-d descriptors, euclidean distance).
   // A person is accepted when BOTH hold:
