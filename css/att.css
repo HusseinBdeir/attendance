@@ -1689,3 +1689,106 @@ input:focus, select:focus {
     font-size: 16px !important;
   }
 }
+
+html.auth-unpaired-boot #kiosk,
+html.auth-unpaired-boot #mgr,
+html.auth-unpaired-boot #pinModal {
+  display: none !important;
+}
+#authFirstGate {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: #0B1730;
+  color: #f8fafc;
+}
+html.auth-unpaired-boot #authFirstGate,
+#authFirstGate.open {
+  display: flex;
+}
+.att-authgate-box {
+  width: 100%;
+  max-width: 440px;
+  background: rgba(15, 23, 42, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 16px;
+  padding: 24px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
+  text-align: center;
+}
+.att-authgate-brand {
+  height: 28px;
+  margin-bottom: 12px;
+}
+.att-authgate-box h1 {
+  margin: 0 0 8px;
+  font-size: 20px;
+}
+.att-authgate-desc {
+  margin: 0 0 16px;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: #cbd5e1;
+}
+.att-authgate-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+#attAuthFirstCodeInput {
+  flex: 1 1 130px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(15, 23, 42, 0.9);
+  color: #f8fafc;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 16px !important;
+  letter-spacing: 0.18em;
+  text-align: center;
+}
+.att-authgate-row .btn,
+.att-authgate-push-btn {
+  min-height: 44px;
+}
+.att-authgate-push-btn {
+  margin-top: 10px;
+}
+.att-authgate-push-box {
+  margin-top: 10px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(30, 41, 59, 0.75);
+}
+.att-authgate-push-box[hidden],
+.att-authgate-err[hidden] {
+  display: none !important;
+}
+.att-authgate-push-num {
+  font-size: 28px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: #facc15;
+  margin-bottom: 4px;
+}
+.att-authgate-err {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.18);
+  border: 1px solid rgba(248, 113, 113, 0.45);
+  color: #fecaca;
+  font-size: 13px;
+}
+@supports (-webkit-touch-callout: none) {
+  html.ios-standalone #authFirstGate {
+    padding-top: max(20px, var(--ios-pwa-top-clear));
+  }
+}

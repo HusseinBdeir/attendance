@@ -8,14 +8,31 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Attendance">
-<link rel="manifest" href="manifest.webmanifest?v=0.9.0">
-<link rel="icon" type="image/svg+xml" href="icon.svg?v=0.9.0">
-<link rel="apple-touch-icon" href="icon-180.png?v=0.9.0">
-<link rel="stylesheet" href="css/att.css?v=0.9.0">
-<script id="pre">(function(){try{if((window.navigator&&window.navigator.standalone)||(window.matchMedia&&window.matchMedia('(display-mode: standalone)').matches))document.documentElement.classList.add('ios-standalone');}catch(_){}})();</script>
+<link rel="manifest" href="manifest.webmanifest?v=1.0.0">
+<link rel="icon" type="image/svg+xml" href="icon.svg?v=1.0.0">
+<link rel="apple-touch-icon" href="icon-180.png?v=1.0.0">
+<link rel="stylesheet" href="css/att.css?v=1.0.0">
+<script id="pre">(function(){try{var d=document.documentElement;if((window.navigator&&window.navigator.standalone)||(window.matchMedia&&window.matchMedia('(display-mode: standalone)').matches))d.classList.add('ios-standalone');if(!/ISABIKiosk\//i.test(navigator.userAgent||'')&&localStorage.getItem('att_auth_trusted_v1')!=='1')d.classList.add('auth-unpaired-boot');}catch(_){}})();</script>
 </head>
 <body class="loading">
 <div class="pwa-status-bar-surface" aria-hidden="true"></div>
+
+<!-- ===== FIRST-TIME AUTHENTICATOR GATE (#authFirstGate) ===== -->
+<section id="authFirstGate" role="dialog" aria-modal="true" aria-labelledby="attAuthFirstTitle">
+  <div class="att-authgate-box">
+    <img class="brand att-authgate-brand" src="brand/isabi-header.svg" alt="ISABI Systems">
+    <h1 id="attAuthFirstTitle">Authorize Attendance Kiosk</h1>
+    <p class="att-authgate-desc">First-time access requires ISABI Authenticator verification (6-digit code or phone approval) before starting the camera or opening Settings.</p>
+    <div class="att-authgate-row">
+      <input id="attAuthFirstCodeInput" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="7" autocomplete="one-time-code" placeholder="6-digit code" aria-label="6-digit Authenticator code" dir="ltr">
+      <button id="attAuthFirstPasteBtn" class="btn" type="button">Paste</button>
+      <button id="attAuthFirstVerifyBtn" class="btn primary" type="button">Verify</button>
+    </div>
+    <button id="attAuthFirstPushBtn" class="btn wide att-authgate-push-btn" type="button">Approve on Phone</button>
+    <div id="attAuthFirstPushBox" class="att-authgate-push-box" hidden></div>
+    <div id="attAuthFirstErr" class="att-authgate-err" hidden></div>
+  </div>
+</section>
 
 <!-- ===== KIOSK (default screen) ===== -->
 <section id="kiosk" class="view open">
@@ -494,12 +511,12 @@
 <canvas id="snap" hidden></canvas>
 
 <script src="vendor/face-api.js"></script>
-<script src="js/config.js?v=0.9.0"></script>
-<script src="js/endpoints.js?v=0.9.0"></script>
-<script src="js/db.js?v=0.9.0"></script>
-<script src="js/totp.js?v=0.9.0"></script>
-<script src="js/face.js?v=0.9.0"></script>
-<script src="js/sync.js?v=0.9.0"></script>
-<script src="js/app.js?v=0.9.0"></script>
+<script src="js/config.js?v=1.0.0"></script>
+<script src="js/endpoints.js?v=1.0.0"></script>
+<script src="js/db.js?v=1.0.0"></script>
+<script src="js/totp.js?v=1.0.0"></script>
+<script src="js/face.js?v=1.0.0"></script>
+<script src="js/sync.js?v=1.0.0"></script>
+<script src="js/app.js?v=1.0.0"></script>
 </body>
 </html>

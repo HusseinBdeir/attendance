@@ -199,6 +199,9 @@ async function waitFor(page, fn, arg, timeout) {
   const BASE = process.env.ATT_BASE || localSrv.base;
   browser = await launchSmokeBrowser(chromium);
   const ctx = await browser.newContext({ permissions: ["camera"], viewport: { width: 1280, height: 800 } });
+  await ctx.addInitScript(() => {
+    try { localStorage.setItem("att_auth_trusted_v1", "1"); } catch (_) {}
+  });
 
   // ---- mock API (what the Power Automate flow / ISABI Edge endpoint will do) ----
   // v0.6.0: staffActive = id -> false for a person switched off (the last switch to arrive stands),
@@ -2571,7 +2574,64 @@ async function waitFor(page, fn, arg, timeout) {
     key: await ATT_TEST.db.getMeta("apiKey", ""), version: ATT_CONFIG.version,
     flushHiddenOnNonGh: Boolean(document.getElementById("migrateFlushCard")?.hidden),
   }));
-  check("nothing is left queued, flush card is hidden off GitHub Pages, and version is 0.9.0", leftover.staff === 0 && leftover.punches === 0 && leftover.faces === 0 && leftover.key === "k" && leftover.version === "0.9.0" && leftover.flushHiddenOnNonGh === true, leftover);
+  check("nothing is left queued, flush card is hidden off GitHub Pages, and version is 1.0.0", leftover.staff === 0 && leftover.punches === 0 && leftover.faces === 0 && leftover.key === "k" && leftover.version === "1.0.0" && leftover.flushHiddenOnNonGh === true, leftover);
+
+  // 27. v1.0.0 First-Time Authenticator Gate on fresh untrusted browser
+  const attBootSecret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
+  const gateCtx = await browser.newContext({ permissions: ["camera"], viewport: { width: 1280, height: 800 } });
+  const gatePage = await gateCtx.newPage();
+  await gatePage.route("https://isabisystems.com/app/api/kiosk/verify", async route => {
+    const req = route.request();
+    let payload = {};
+    try { payload = JSON.parse(req.postData() || "{}"); } catch (_) {}
+    if (payload.op === "device_bootstrap_totp") {
+      const expected = mockTotpAtStep(attBootSecret, Math.floor(Date.now() / 30000));
+      if (payload.scope === "attendance" && payload.code === expected) {
+        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, verified: true, scope: "attendance" }) });
+      }
+      return route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ ok: false, verified: false, error: "Invalid Authenticator code." }) });
+    }
+    return route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ ok: false, error: "Unauthorized" }) });
+  });
+  await gatePage.goto(BASE + "/");
+  await gatePage.waitForFunction(() => document.getElementById("authFirstGate") && document.getElementById("authFirstGate").classList.contains("open"), null, { timeout: 15000 });
+  const gateLocked = await gatePage.evaluate(() => ({
+    unpairedClass: document.documentElement.classList.contains("auth-unpaired-boot"),
+    kioskHidden: getComputedStyle(document.getElementById("kiosk")).display === "none",
+    camAlive: Boolean(window.ATT_TEST && ATT_TEST.streamAlive()),
+    trusted: Boolean(window.ATT_TEST && ATT_TEST.isAttBrowserTrusted()),
+    codeMaxLen: Number(document.getElementById("attAuthFirstCodeInput")?.maxLength || 0),
+  }));
+  await gatePage.evaluate(() => { const b = document.getElementById("btnMgr"); if (b) b.click(); });
+  const mgrBlocked = await gatePage.evaluate(() => !document.getElementById("keypad").classList.contains("open") && !document.getElementById("mgr").classList.contains("open"));
+  await gatePage.goto(BASE + "/#migrate=x");
+  await gatePage.waitForTimeout(250);
+  const migBypassBlocked = await gatePage.evaluate(() => {
+    const b = document.getElementById("btnMgr");
+    if (b) b.click();
+    return {
+      unpairedClass: document.documentElement.classList.contains("auth-unpaired-boot"),
+      gateOpen: Boolean(document.getElementById("authFirstGate")?.classList.contains("open")),
+      trustedHint: localStorage.getItem("att_auth_trusted_v1"),
+      mgrClosed: !document.getElementById("keypad").classList.contains("open") && !document.getElementById("mgr").classList.contains("open"),
+    };
+  });
+  const bootCodeAtt = mockTotpAtStep(attBootSecret, Math.floor(Date.now() / 30000));
+  await gatePage.goto(BASE + "/#auth_code=" + bootCodeAtt);
+  await gatePage.waitForFunction(() => document.getElementById("authFirstGate") && !document.getElementById("authFirstGate").classList.contains("open"), null, { timeout: 20000 });
+  const gateUnlocked = await gatePage.evaluate(() => ({
+    unpairedClass: document.documentElement.classList.contains("auth-unpaired-boot"),
+    hash: location.hash,
+    trustedHint: localStorage.getItem("att_auth_trusted_v1"),
+    kioskVisible: getComputedStyle(document.getElementById("kiosk")).display !== "none",
+  }));
+  await gateCtx.close();
+  check("27. fresh untrusted browser blocks camera/Settings/#migrate=x behind #authFirstGate and #auth_code= unlocks",
+    gateLocked.unpairedClass && gateLocked.kioskHidden && !gateLocked.camAlive && !gateLocked.trusted && gateLocked.codeMaxLen === 7 &&
+    mgrBlocked &&
+    migBypassBlocked.unpairedClass && migBypassBlocked.gateOpen && migBypassBlocked.trustedHint === null && migBypassBlocked.mgrClosed &&
+    !gateUnlocked.unpairedClass && !gateUnlocked.hash.includes("auth_code") && gateUnlocked.trustedHint === "1" && gateUnlocked.kioskVisible,
+    { gateLocked, mgrBlocked, migBypassBlocked, gateUnlocked });
 
   const iosBlurRuntime = await page.evaluate(() => {
     const el = document.querySelector(".pwa-status-bar-surface");

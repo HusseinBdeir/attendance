@@ -729,6 +729,7 @@
   let lastTimeMoveAt = 0;
   let lastCamRestartAt = 0;
   async function startCamera(force = false) {
+    if (!isAttBrowserTrusted()) return;
     if (camStarting) return;
     // The station key scanner owns the camera while it is open (Android gives the camera to one
     // user at a time); it hands the camera back through restoreKioskCamera() when it closes.
@@ -1283,6 +1284,7 @@
   }
 
   $("btnMgr").addEventListener("click", () => {
+    if (!isAttBrowserTrusted()) return;
     resetLiveness();
     const allowTotp = Boolean(state.mgrTotpActive || (state.mgrTotpRemote && navigator.onLine));
     Keypad.open("Manager unlock", async (pin, mode) => {
@@ -2890,10 +2892,270 @@
       await DBX.setMeta("livenessPassive070", true);
     }
   }
+  // ---------- first-time Authenticator gate (#authFirstGate) ----------
+  let _attAuthBusy = false;
+  let _attPushCancel = null;
+  let _attTrustResolve = null;
+
+  function isAttBrowserTrusted() {
+    if (/ISABIKiosk\//i.test(navigator.userAgent || "")) return true;
+    try {
+      return localStorage.getItem("att_auth_trusted_v1") === "1";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  async function attBootstrapEndpointUrl() {
+    try {
+      const s = await Sync.settings();
+      if (s && s.url) return String(s.url);
+    } catch (_) {}
+    const E = (typeof ATT_ENDPOINTS === "object" && ATT_ENDPOINTS) || {};
+    const d = (E.sites && E.sites[state.site]) || E.default || {};
+    return String(d.url || "https://isabisystems.com/app/api/kiosk/verify");
+  }
+
+  function setAttAuthErr(msg) {
+    const errEl = $("attAuthFirstErr");
+    if (!errEl) return;
+    const txt = String(msg || "").trim();
+    errEl.textContent = txt;
+    errEl.hidden = !txt;
+  }
+
+  function syncAttAuthFirstGate() {
+    const trusted = isAttBrowserTrusted();
+    if (trusted) {
+      try { localStorage.setItem("att_auth_trusted_v1", "1"); } catch (_) {}
+    }
+    document.documentElement.classList.toggle("auth-unpaired-boot", !trusted);
+    const gate = $("authFirstGate");
+    if (gate) gate.classList.toggle("open", !trusted);
+    if (trusted && _attTrustResolve) {
+      const r = _attTrustResolve;
+      _attTrustResolve = null;
+      r(true);
+    }
+    return trusted;
+  }
+
+  async function submitAttAuthFirstCode(codeOverride) {
+    if (_attAuthBusy) return false;
+    const inp = $("attAuthFirstCodeInput");
+    const verifyBtn = $("attAuthFirstVerifyBtn");
+    const code = String(codeOverride !== undefined ? codeOverride : (inp ? inp.value : "")).replace(/\D+/g, "").slice(0, 6);
+    if (inp && inp.value !== code) inp.value = code;
+    if (code.length !== 6) {
+      setAttAuthErr("Enter the 6-digit code from your Authenticator app.");
+      return false;
+    }
+    _attAuthBusy = true;
+    if (verifyBtn) verifyBtn.disabled = true;
+    setAttAuthErr("");
+    try {
+      const ep = await attBootstrapEndpointUrl();
+      const res = await fetch(ep, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          op: "device_bootstrap_totp",
+          scope: "attendance",
+          site: state.site || C.defaultSite,
+          code,
+        }),
+      });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok || !j || j.verified !== true) {
+        setAttAuthErr((j && j.error) || "Invalid Authenticator code.");
+        return false;
+      }
+      try { localStorage.setItem("att_auth_trusted_v1", "1"); } catch (_) {}
+      if (inp) inp.value = "";
+      if (_attPushCancel) { try { _attPushCancel(); } catch (_) {} _attPushCancel = null; }
+      syncAttAuthFirstGate();
+      return true;
+    } catch (_) {
+      setAttAuthErr("Connection failed. Check network and try again.");
+      return false;
+    } finally {
+      _attAuthBusy = false;
+      if (verifyBtn) verifyBtn.disabled = false;
+    }
+  }
+
+  function consumeAttAuthLaunchHash() {
+    try {
+      const raw = String(location.hash || "");
+      const m = raw.match(/(?:^#|&)auth_code=(\d{6})(?:&|$)/i);
+      if (!m) return false;
+      const stripped = raw
+        .replace(/^#/, "")
+        .split("&")
+        .filter(p => p && !/^auth_code=/i.test(p) && !/^auth_email=/i.test(p))
+        .join("&");
+      history.replaceState(history.state, "", location.pathname + location.search + (stripped ? "#" + stripped : ""));
+      const inp = $("attAuthFirstCodeInput");
+      if (inp) inp.value = m[1];
+      submitAttAuthFirstCode(m[1]);
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function startAttAuthFirstPush() {
+    if (_attAuthBusy) return;
+    const pushBtn = $("attAuthFirstPushBtn");
+    const pushBox = $("attAuthFirstPushBox");
+    if (!pushBtn || !pushBox) return;
+    if (_attPushCancel) { try { _attPushCancel(); } catch (_) {} }
+    let aborted = false;
+    let timer = null;
+    const cancel = () => {
+      aborted = true;
+      if (timer) clearTimeout(timer);
+      pushBox.hidden = true;
+      pushBox.innerHTML = "";
+      pushBtn.disabled = false;
+      _attPushCancel = null;
+    };
+    _attPushCancel = cancel;
+    setAttAuthErr("");
+    pushBtn.disabled = true;
+    pushBox.hidden = false;
+    pushBox.textContent = "Requesting phone approval…";
+    (async () => {
+      try {
+        const ep = await attBootstrapEndpointUrl();
+        const startRes = await fetch(ep, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ op: "device_bootstrap_push_start", scope: "attendance", site: state.site || C.defaultSite }),
+        });
+        const st = await startRes.json().catch(() => ({}));
+        if (aborted) return;
+        if (!startRes.ok || !st || !st.challengeId || !st.claimSecret || !st.matchNumber) {
+          throw new Error((st && st.error) || "Could not start phone approval.");
+        }
+        pushBox.innerHTML = "";
+        const numDiv = document.createElement("div");
+        numDiv.className = "att-authgate-push-num";
+        numDiv.textContent = String(st.matchNumber);
+        const hintDiv = document.createElement("div");
+        hintDiv.textContent = "Tap " + String(st.matchNumber) + " in ISABI Authenticator on your phone";
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "btn small ghost";
+        cancelBtn.textContent = "Cancel";
+        cancelBtn.style.marginTop = "8px";
+        cancelBtn.onclick = cancel;
+        pushBox.append(numDiv, hintDiv, cancelBtn);
+        const expAt = Number(st.expiresAt || (Date.now() + 60000));
+        const poll = async () => {
+          if (aborted) return;
+          if (Date.now() > expAt + 1500) {
+            cancel();
+            setAttAuthErr("Approval request timed out. Try again or enter 6-digit code.");
+            return;
+          }
+          try {
+            const pr = await fetch(ep, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                op: "device_bootstrap_push_poll",
+                scope: "attendance",
+                challengeId: st.challengeId,
+                claimSecret: st.claimSecret,
+              }),
+            });
+            const pj = await pr.json().catch(() => ({}));
+            if (aborted) return;
+            if (pj && pj.verified === true && pj.status === "approved") {
+              try { localStorage.setItem("att_auth_trusted_v1", "1"); } catch (_) {}
+              cancel();
+              syncAttAuthFirstGate();
+              return;
+            }
+            if (pj && (pj.status === "denied" || pj.status === "expired")) {
+              cancel();
+              setAttAuthErr("Approval " + pj.status + ". Enter your 6-digit Authenticator code.");
+              return;
+            }
+          } catch (_) {}
+          timer = setTimeout(poll, 1400);
+        };
+        timer = setTimeout(poll, 1200);
+      } catch (err) {
+        if (!aborted) {
+          cancel();
+          setAttAuthErr((err && err.message) || "Phone approval failed.");
+        }
+      }
+    })();
+  }
+
+  function wireAttAuthFirstGate() {
+    const inp = $("attAuthFirstCodeInput");
+    const verifyBtn = $("attAuthFirstVerifyBtn");
+    const pasteBtn = $("attAuthFirstPasteBtn");
+    const pushBtn = $("attAuthFirstPushBtn");
+    if (inp) {
+      inp.addEventListener("input", () => {
+        const clean = String(inp.value || "").replace(/\D+/g, "").slice(0, 6);
+        if (inp.value !== clean) inp.value = clean;
+        if (clean.length === 6 && !_attAuthBusy) submitAttAuthFirstCode(clean);
+      });
+      inp.addEventListener("keydown", e => {
+        if (e.key === "Enter") { e.preventDefault(); submitAttAuthFirstCode(); }
+      });
+    }
+    if (verifyBtn) verifyBtn.addEventListener("click", () => submitAttAuthFirstCode());
+    if (pasteBtn && inp) {
+      pasteBtn.addEventListener("click", async () => {
+        try {
+          if (navigator.clipboard && navigator.clipboard.readText) {
+            const txt = await navigator.clipboard.readText();
+            const clean = String(txt || "").replace(/\D+/g, "").slice(0, 6);
+            inp.value = clean;
+            if (clean.length === 6) { await submitAttAuthFirstCode(clean); return; }
+          }
+        } catch (_) {}
+        inp.focus();
+      });
+    }
+    if (pushBtn) pushBtn.addEventListener("click", startAttAuthFirstPush);
+    window.addEventListener("hashchange", consumeAttAuthLaunchHash);
+    consumeAttAuthLaunchHash();
+  }
+
   async function boot() {
     tickClock(); setInterval(tickClock, 1000);
     await migrate();
     await loadData();
+    const existingApiKey = String((await DBX.getMeta("apiKey", "")) || "").trim();
+    if (existingApiKey.length >= 8) {
+      try { localStorage.setItem("att_auth_trusted_v1", "1"); } catch (_) {}
+    }
+    if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
+      const hadController = Boolean(navigator.serviceWorker.controller);
+      navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => {});
+      let reloaded = false;
+      navigator.serviceWorker.addEventListener("controllerchange", () => { if (hadController && !reloaded && navigator.serviceWorker.controller) { reloaded = true; location.reload(); } });
+      navigator.serviceWorker.addEventListener("message", e => {
+        const m = e && e.data;
+        if (!m) return;
+        if (m.notifCheckedId) markAttNotifChecked(m.notifCheckedId);
+        if (m.type === "att-push" && m.payload) pushAttNotif(m.payload);
+      });
+    }
+    wireAttAuthFirstGate();
+    if (!syncAttAuthFirstGate()) {
+      document.body.classList.remove("loading");
+      await new Promise(resolve => { _attTrustResolve = resolve; });
+      document.body.classList.add("loading");
+    }
     updateSyncDot();
     autoRoster(false).catch(() => {});
     hint("Loading face models…");
@@ -2912,18 +3174,6 @@
     // A wall tablet can stay up for weeks: check hourly whether the roster has gone stale (rosterMaxAgeHours)
     // so someone switched off in the staff register drops off this tablet without a reboot.
     setInterval(() => { autoRoster(false).catch(() => {}); }, 60 * 60 * 1000);
-    if ("serviceWorker" in navigator && (location.protocol === "https:" || location.hostname === "localhost" || location.hostname === "127.0.0.1")) {
-      const hadController = Boolean(navigator.serviceWorker.controller);
-      navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => {});
-      let reloaded = false;
-      navigator.serviceWorker.addEventListener("controllerchange", () => { if (hadController && !reloaded && navigator.serviceWorker.controller) { reloaded = true; location.reload(); } });
-      navigator.serviceWorker.addEventListener("message", e => {
-        const m = e && e.data;
-        if (!m) return;
-        if (m.notifCheckedId) markAttNotifChecked(m.notifCheckedId);
-        if (m.type === "att-push" && m.payload) pushAttNotif(m.payload);
-      });
-    }
   }
 
   // ---------- test hooks (strictly quarantined to automated WebDriver sessions) ----------
@@ -2964,6 +3214,7 @@
       keypad: Keypad,
       punch, hideCard, loadData, openManager, closeManager, lastPunchRecent, recentPunches, startCamera, streamAlive,
       computeAttendanceNotifs, updateAttendanceAppBadge, markAttNotifChecked, markAllAttNotifsChecked, pushAttNotif,
+      isAttBrowserTrusted, syncAttAuthFirstGate, submitAttAuthFirstCode,
       db: DBX, sync: Sync, face: Face,
     };
   }
