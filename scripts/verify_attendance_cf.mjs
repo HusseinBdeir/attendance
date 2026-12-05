@@ -5,12 +5,30 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import worker from '../cloudflare/worker.js';
 
 const require = createRequire(import.meta.url);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
+
+async function acquireSharedLightSeat(label) {
+  try {
+    const candidates = [
+      process.env.ISABI_APP_SRC ? path.join(process.env.ISABI_APP_SRC, 'build', '_browser_slot.mjs') : '',
+      path.join(__dirname, '..', '..', 'isabi-app', 'build', '_browser_slot.mjs'),
+      path.join(os.homedir(), 'bhfirms', 'isabi-app', 'build', '_browser_slot.mjs'),
+    ].filter(Boolean);
+    const slotPath = candidates.find((p) => fs.existsSync(p));
+    if (!slotPath) return { entered: false, leaveSync() {} };
+    const mod = await import(pathToFileURL(slotPath).href);
+    return typeof mod.enterLightSuiteSync === 'function'
+      ? mod.enterLightSuiteSync({ label, priority: false })
+      : { entered: false, leaveSync() {} };
+  } catch {
+    return { entered: false, leaveSync() {} };
+  }
+}
 
 function loadPlaywright() {
   const home = os.homedir();
@@ -148,12 +166,15 @@ async function main() {
   });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${srv.address().port}`;
-  const browser = await chromium.launch({
-    channel: 'chrome',
-    headless: true,
-    args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'],
-  });
+  let lightSeat = null;
+  let browser = null;
   try {
+    lightSeat = await acquireSharedLightSeat('attendance-cf');
+    browser = await chromium.launch({
+      channel: 'chrome',
+      headless: true,
+      args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream'],
+    });
     const ctx = await browser.newContext({ viewport: { width: 1024, height: 768 } });
     const page = await ctx.newPage();
     await page.goto(base + '/index.html', { waitUntil: 'domcontentloaded' });
@@ -222,8 +243,9 @@ async function main() {
     assert.equal(postReset.cacheKeys.includes('bhfatt-dummy-test'), false, 'reset.html must clear Cache Storage');
     console.log('[PASS] Attendance reset.html clears Cache Storage, preserves IndexedDB and navigates to index.html');
   } finally {
-    await browser.close();
+    if (browser) await browser.close().catch(() => {});
     srv.close();
+    if (lightSeat) lightSeat.leaveSync();
   }
 }
 

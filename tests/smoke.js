@@ -7,7 +7,63 @@
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
+const os = require("os");
+const { pathToFileURL } = require("url");
 const nodeCrypto = require("crypto");
+
+async function acquireSharedLightSeat(label) {
+  try {
+    const candidates = [
+      process.env.ISABI_APP_SRC ? path.join(process.env.ISABI_APP_SRC, "build", "_browser_slot.mjs") : "",
+      path.join(__dirname, "..", "..", "isabi-app", "build", "_browser_slot.mjs"),
+      path.join(os.homedir(), "bhfirms", "isabi-app", "build", "_browser_slot.mjs"),
+    ].filter(Boolean);
+    const slotPath = candidates.find(p => fs.existsSync(p));
+    if (!slotPath) return { entered: false, leaveSync() {} };
+    const mod = await import(pathToFileURL(slotPath).href);
+    return typeof mod.enterLightSuiteSync === "function"
+      ? mod.enterLightSuiteSync({ label, priority: false })
+      : { entered: false, leaveSync() {} };
+  } catch (_) {
+    return { entered: false, leaveSync() {} };
+  }
+}
+
+async function launchSmokeBrowser(pwChromium) {
+  const baseArgs = [
+    "--use-fake-ui-for-media-stream",
+    "--use-fake-device-for-media-stream",
+  ];
+  const swArgs = [...baseArgs, "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"];
+  const useAngleGl = process.platform === "win32" && process.env.SMOKE_SWIFTSHADER !== "1";
+  if (useAngleGl) {
+    const hwArgs = [...baseArgs, "--use-gl=angle", "--use-angle=gl", "--ignore-gpu-blocklist"];
+    let hw = null;
+    try {
+      hw = await pwChromium.launch({ channel: "chrome", headless: true, args: hwArgs });
+      const probeCtx = await hw.newContext({ permissions: ["camera"] });
+      let glOk = false;
+      try {
+        const probePage = await probeCtx.newPage();
+        glOk = await probePage.evaluate(() => {
+          try {
+            const c = document.createElement("canvas");
+            return Boolean(c.getContext("webgl2") || c.getContext("webgl"));
+          } catch (_) {
+            return false;
+          }
+        });
+      } finally {
+        await probeCtx.close().catch(() => {});
+      }
+      if (glOk) return hw;
+      await hw.close().catch(() => {});
+    } catch (_) {
+      if (hw) await hw.close().catch(() => {});
+    }
+  }
+  return await pwChromium.launch({ channel: "chrome", headless: true, args: swArgs });
+}
 
 function mockDecodeBase32(raw) {
   const alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -135,12 +191,13 @@ async function waitFor(page, fn, arg, timeout) {
 }
 
 (async () => {
-  const localSrv = process.env.ATT_BASE ? null : await startStaticServer();
+  const lightSeat = await acquireSharedLightSeat("attendance-smoke");
+  let localSrv = null;
+  let browser = null;
+  try {
+  localSrv = process.env.ATT_BASE ? null : await startStaticServer();
   const BASE = process.env.ATT_BASE || localSrv.base;
-  const browser = await chromium.launch({
-    channel: "chrome", headless: true,
-    args: ["--use-fake-ui-for-media-stream", "--use-fake-device-for-media-stream", "--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
-  });
+  browser = await launchSmokeBrowser(chromium);
   const ctx = await browser.newContext({ permissions: ["camera"], viewport: { width: 1280, height: 800 } });
 
   // ---- mock API (what the Power Automate flow / ISABI Edge endpoint will do) ----
@@ -2529,7 +2586,10 @@ async function waitFor(page, fn, arg, timeout) {
 
   check("no page errors", errors.length === 0, errors);
   console.log(`\n${pass} passed, ${fail} failed`);
-  await browser.close();
-  if (localSrv) localSrv.srv.close();
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+    if (localSrv) localSrv.srv.close();
+    try { lightSeat.leaveSync(); } catch (_) {}
+  }
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(2); });
