@@ -2353,7 +2353,11 @@ async function waitFor(page, fn, arg, timeout) {
 
   // 26. v0.9.0 Manager TOTP Authenticator (offline RFC 6238 SHA-256 + auth/js/totp.js compat + step-up guard)
   {
-    const authTotpSrc = fs.readFileSync(path.join(ROOT, "..", "auth", "js", "totp.js"), "utf8");
+    const authTotpPath = [
+      path.join(ROOT, "..", "auth", "js", "totp.js"),
+      path.join(require("os").homedir(), "bhfirms", "auth", "js", "totp.js"),
+    ].find(p => fs.existsSync(p));
+    const authTotpSrc = fs.readFileSync(authTotpPath, "utf8");
     await page.addScriptTag({ content: authTotpSrc });
     await page.evaluate(async () => {
       await ATT_TEST.setManagerPin("9999");
@@ -2463,18 +2467,54 @@ async function waitFor(page, fn, arg, timeout) {
       await ATT_TEST.seedStaff([{ id: "totp-staff-1", name: "TOTP Smoke Staff", active: true }]);
     });
     await page.click('[data-tab="log"]');
+    const punchesBeforeManual = (await page.evaluate(() => ATT_TEST.recentPunches(100))).filter(x => x.staffId === "totp-staff-1").length;
+    await page.click("#logManual");
+    await page.waitForFunction(() => document.querySelector("#manual").classList.contains("open"));
+    await page.click('#mnList div[data-id="totp-staff-1"]');
+    // Rapid double-click 40ms apart on #mnIn must record exactly 1 punch (in-flight + per-open guard)
+    await page.evaluate(() => {
+      const btn = document.getElementById("mnIn");
+      btn.click();
+      setTimeout(() => { try { btn.click(); } catch (_) {} }, 40);
+    });
+    await page.waitForFunction(() => !document.querySelector("#manual").classList.contains("open"));
+    await sleep(80);
+    const punchNote = await page.evaluate(async () => {
+      const list = await ATT_TEST.recentPunches(50);
+      const hits = list.filter(x => x.staffId === "totp-staff-1");
+      return { count: hits.length, note: hits[0] ? hits[0].note : "" };
+    });
+    // Immediate reopen + same-direction IN within 15s is refused, while opposite-direction OUT succeeds
     await page.click("#logManual");
     await page.waitForFunction(() => document.querySelector("#manual").classList.contains("open"));
     await page.click('#mnList div[data-id="totp-staff-1"]');
     await page.click("#mnIn");
     await page.waitForFunction(() => !document.querySelector("#manual").classList.contains("open"));
-    const punchNote = await page.evaluate(async () => {
-      const list = await ATT_TEST.recentPunches(5);
-      const hit = list.find(x => x.staffId === "totp-staff-1");
-      return hit ? hit.note : "";
+    const afterSameDir = (await page.evaluate(() => ATT_TEST.recentPunches(50))).filter(x => x.staffId === "totp-staff-1").length;
+    await page.click("#logManual");
+    await page.waitForFunction(() => document.querySelector("#manual").classList.contains("open"));
+    await page.click('#mnList div[data-id="totp-staff-1"]');
+    await page.click("#mnOut");
+    await page.waitForFunction(() => !document.querySelector("#manual").classList.contains("open"));
+    const afterOppDir = (await page.evaluate(() => ATT_TEST.recentPunches(50))).filter(x => x.staffId === "totp-staff-1").length;
+    // Rapid double-click 40ms apart on #cardFlip flips direction once (not twice back to original)
+    const flipTwice = await page.evaluate(async () => {
+      await ATT_TEST.punch("totp-staff-1", "face", 0.2, null, "in", "flip-guard-test");
+      const before = ATT_TEST.state.cardPunch && ATT_TEST.state.cardPunch.direction;
+      const btn = document.getElementById("cardFlip");
+      btn.click();
+      await new Promise(r => setTimeout(r, 40));
+      btn.click();
+      await new Promise(r => setTimeout(r, 80));
+      const after = ATT_TEST.state.cardPunch && ATT_TEST.state.cardPunch.direction;
+      ATT_TEST.hideCard();
+      return { before, after };
     });
-    check("26f. Manual punch under Authenticator session stamps note 'manager entry (totp)'",
-      punchNote === "manager entry (totp)", { punchNote });
+    check("26f. Manual punch double-tap + 15s same-direction window + cardFlip cooldown & 'manager entry (totp)' note",
+      punchesBeforeManual === 0 && punchNote.count === 1 && punchNote.note === "manager entry (totp)" &&
+      afterSameDir === 1 && afterOppDir === 2 &&
+      flipTwice.before === "in" && flipTwice.after === "out",
+      { punchesBeforeManual, punchNote, afterSameDir, afterOppDir, flipTwice });
 
     // Privilege-escalation guard: while mgrAuthMethod === "totp", clicking #setMgrPin / #setMgrTotp / applyKeyPayload refuses direct mutation and prompts 4-digit PIN
     await page.click('[data-tab="settings"]');

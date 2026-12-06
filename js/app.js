@@ -82,6 +82,19 @@
     const t = $("toast"); t.textContent = msg; t.className = "toast on" + (bad ? " bad" : "");
     clearTimeout(toastT); toastT = setTimeout(() => t.className = "toast", ms || 2600);
   }
+  const _actBusy = new Set();
+  const _actUntil = new Map();
+  async function guardAction(key, fn, cooldownMs = 450) {
+    if (_actBusy.has(key) || Date.now() < (_actUntil.get(key) || 0)) return false;
+    _actBusy.add(key);
+    try {
+      const res = await fn();
+      if (res !== false && cooldownMs > 0) _actUntil.set(key, Date.now() + cooldownMs);
+      return res;
+    } finally {
+      _actBusy.delete(key);
+    }
+  }
   function hint(msg, warn, mode) {
     const h = $("hint");
     h.textContent = msg;
@@ -708,8 +721,8 @@
     hint("Look at the camera");
   }
   if ($("cardDismiss")) $("cardDismiss").addEventListener("click", hideCard);
-  $("cardFlip").addEventListener("click", async () => {
-    const p = state.cardPunch; if (!p) return;
+  $("cardFlip").addEventListener("click", () => guardAction("cardFlip", async () => {
+    const p = state.cardPunch; if (!p) return false;
     p.direction = p.direction === "in" ? "out" : "in";
     p.synced = 0; p.rev = (p.rev || 0) + 1;   // re-push: the server upserts on id; rev guards an in-flight push
     await DBX.savePunch(p);
@@ -717,7 +730,8 @@
     updateSyncDot();
     updateKioskHud();
     Sync.run("flip").catch(() => {});
-  });
+    return true;
+  }, 450));
 
   // ---------- kiosk loop ----------
   const wait = ms => new Promise(r => setTimeout(r, ms));
@@ -1629,9 +1643,16 @@
     for (const r of rows) { const m = Face.match(r.d, other); if (m && (!best || m.distance < best.distance)) best = m; }
     return best;
   }
+  let _saveEnrolBusy = false;
+  let _saveEnrolUntil = 0;
   async function saveEnrolment() {
+    if (_saveEnrolBusy || Date.now() < _saveEnrolUntil) return false;
     const e = state.enrol; if (!e.staffId) return false;
     if (e.samples.length && !$("enConsent").checked) { toast("Tick the consent box first", true); return false; }
+    _saveEnrolBusy = true;
+    const saveBtn = $("enSave");
+    if (saveBtn) saveBtn.disabled = true;
+    try {
     const st = state.staff.get(e.staffId);
     const nowIso = new Date().toISOString();
     const consentAt = e.samples.length ? nowIso : "";
@@ -1712,7 +1733,12 @@
     $("enPinState").textContent = "";
     renderEnrolList($("enSearch").value); renderSamples(); renderStaff(); updateKioskHud();
     Sync.run("enrol").catch(() => {});
+    _saveEnrolUntil = Date.now() + 450;
     return true;
+    } finally {
+      _saveEnrolBusy = false;
+      if (saveBtn && state.enrol && state.enrol.staffId) saveBtn.disabled = false;
+    }
   }
   $("enSave").addEventListener("click", saveEnrolment);
 
@@ -2077,10 +2103,24 @@
   }
   if ($("stAdd")) {
     const submitNewStaff = async () => {
-      const st = await addLocalStaff($("stNewName").value, $("stNewFather") ? $("stNewFather").value : "");
-      if (st) {
-        $("stNewName").value = "";
-        if ($("stNewFather")) $("stNewFather").value = "";
+      const nmKey = String($("stNewName").value || "").trim().replace(/\s+/g, " ").toLowerCase();
+      const faKey = String(($("stNewFather") && $("stNewFather").value) || "").trim().replace(/\s+/g, " ").toLowerCase();
+      if (!nmKey && Date.now() < (_actUntil.get("stAdd:cleared") || 0)) return false;
+      const coolKey = "stAdd:" + nmKey + "|" + faKey;
+      if (_actBusy.has(coolKey) || (nmKey && Date.now() < (_actUntil.get(coolKey) || 0))) return false;
+      _actBusy.add(coolKey);
+      try {
+        const st = await addLocalStaff($("stNewName").value, $("stNewFather") ? $("stNewFather").value : "");
+        if (st) {
+          _actUntil.set(coolKey, Date.now() + 450);
+          _actUntil.set("stAdd:cleared", Date.now() + 450);
+          $("stNewName").value = "";
+          if ($("stNewFather")) $("stNewFather").value = "";
+          return true;
+        }
+        return false;
+      } finally {
+        _actBusy.delete(coolKey);
       }
     };
     $("stAdd").addEventListener("click", submitNewStaff);
@@ -2176,9 +2216,10 @@
       $("photoModalMeta").textContent = `${p.staffName} · Clocked ${p.direction.toUpperCase()} at ${fmtTime(p.ts)} (${p.day}) · via ${p.method}${p.confidence != null ? ` (dist ${p.confidence})` : ""}`;
       $("photoModal").classList.add("open");
     }));
-    tb.querySelectorAll("button[data-flip]").forEach(b => b.addEventListener("click", async () => {
-      const p = await DBX.getPunch(b.dataset.flip); if (!p) return; p.direction = p.direction === "in" ? "out" : "in"; p.synced = 0; p.rev = (p.rev || 0) + 1; await DBX.savePunch(p); renderLog(); updateSyncDot(); updateKioskHud(); Sync.run("flip").catch(() => {});
-    }));
+    tb.querySelectorAll("button[data-flip]").forEach(b => b.addEventListener("click", () => guardAction("logFlip:" + b.dataset.flip, async () => {
+      const p = await DBX.getPunch(b.dataset.flip); if (!p) return false; p.direction = p.direction === "in" ? "out" : "in"; p.synced = 0; p.rev = (p.rev || 0) + 1; await DBX.savePunch(p); renderLog(); updateSyncDot(); updateKioskHud(); Sync.run("flip").catch(() => {});
+      return true;
+    }, 450)));
     tb.querySelectorAll("button[data-del]").forEach(b => b.addEventListener("click", async () => {
       if (!confirm("Delete this punch?")) return;
       await DBX.deletePunch(b.dataset.del); renderLog(); updateSyncDot(); updateKioskHud();
@@ -2236,8 +2277,16 @@
   if ($("photoModalClose")) $("photoModalClose").addEventListener("click", () => $("photoModal").classList.remove("open"));
   if ($("photoModal")) $("photoModal").addEventListener("click", e => { if (e.target === $("photoModal")) $("photoModal").classList.remove("open"); });
 
-  $("logSync").addEventListener("click", async () => { await Sync.run("manual"); renderLog(); });
-  $("logManual").addEventListener("click", () => { state.manualStaff = null; $("mnIn").disabled = $("mnOut").disabled = true; renderManualList(""); $("manual").classList.add("open"); });
+  $("logSync").addEventListener("click", () => guardAction("logSync", async () => { await Sync.run("manual"); renderLog(); return true; }, 450));
+  $("logManual").addEventListener("click", () => {
+    state.manualStaff = null;
+    state.manualOpenGen = (state.manualOpenGen || 0) + 1;
+    state.manualSubmittedGen = 0;
+    _manualPunchCooldownUntil = 0;
+    $("mnIn").disabled = $("mnOut").disabled = true;
+    renderManualList("");
+    $("manual").classList.add("open");
+  });
   function renderManualList(q) {
     const el = $("mnList");
     el.innerHTML = staffMatches(q).map(s => `<div data-id="${esc(s.id)}" class="${s.id === state.manualStaff ? "sel" : ""}"><div>${esc(s.name)}</div>${s.fatherName ? `<small class="muted">Father: ${esc(s.fatherName)}</small>` : ""}</div>`).join("");
@@ -2245,26 +2294,49 @@
   }
   $("mnSearch").addEventListener("input", e => renderManualList(e.target.value));
   $("mnCancel").addEventListener("click", () => $("manual").classList.remove("open"));
+  let _manualPunchBusy = false;
+  let _manualPunchCooldownUntil = 0;
   async function manualPunch(direction) {
-    if (!state.manualStaff) return;
-    // the list only offers active people; a person switched off or blocked after being picked is refused too
-    const who = state.staff.get(state.manualStaff);
-    if (!who || who.active === false || who.rejected) {
-      toast(who && who.rejected ? "This person is blocked (same-name conflict on server)." : "This person is switched off. Switch them on in the Staff tab first.", true, 4500);
-      return;
+    if (!state.manualStaff || _manualPunchBusy || (state.manualSubmittedGen && state.manualSubmittedGen === state.manualOpenGen) || Date.now() < _manualPunchCooldownUntil) return;
+    _manualPunchBusy = true;
+    $("mnIn").disabled = $("mnOut").disabled = true;
+    try {
+      // the list only offers active people; a person switched off or blocked after being picked is refused too
+      const who = state.staff.get(state.manualStaff);
+      if (!who || who.active === false || who.rejected) {
+        toast(who && who.rejected ? "This person is blocked (same-name conflict on server)." : "This person is switched off. Switch them on in the Staff tab first.", true, 4500);
+        return;
+      }
+      // 15s same-person + same-direction duplicate guard (opposite direction stays allowed)
+      const recent = await lastPunchRecent(state.manualStaff);
+      if (recent && recent.direction === direction && Math.abs(Date.now() - new Date(recent.ts).getTime()) < 15000) {
+        clearTimeout(state.cardTimer); $("card").className = "card hidden"; state.busy = true;
+        $("manual").classList.remove("open");
+        toast(`Already recorded ${direction.toUpperCase()} for ${who.name} just now`, true, 3200);
+        return;
+      }
+      const p = await punch(
+        state.manualStaff,
+        "manual",
+        null,
+        null,
+        direction,
+        state.mgrAuthMethod === "totp" ? "manager entry (totp)" : "manager entry"
+      );
+      clearTimeout(state.cardTimer); $("card").className = "card hidden"; state.busy = true;   // stay in manager
+      $("manual").classList.remove("open");
+      if (p) {
+        state.manualSubmittedGen = state.manualOpenGen || 1;
+        _manualPunchCooldownUntil = Date.now() + 450;
+        toast(`Manual ${direction.toUpperCase()} saved for ${p.staffName}`);
+      }
+      renderLog();
+    } finally {
+      _manualPunchBusy = false;
+      if ($("manual").classList.contains("open") && state.manualStaff) {
+        $("mnIn").disabled = $("mnOut").disabled = false;
+      }
     }
-    const p = await punch(
-      state.manualStaff,
-      "manual",
-      null,
-      null,
-      direction,
-      state.mgrAuthMethod === "totp" ? "manager entry (totp)" : "manager entry"
-    );
-    clearTimeout(state.cardTimer); $("card").className = "card hidden"; state.busy = true;   // stay in manager
-    $("manual").classList.remove("open");
-    if (p) toast(`Manual ${direction.toUpperCase()} saved for ${p.staffName}`);
-    renderLog();
   }
   $("mnIn").addEventListener("click", () => manualPunch("in"));
   $("mnOut").addEventListener("click", () => manualPunch("out"));
@@ -2387,7 +2459,7 @@
     const stale = Date.now() - at > C.sync.rosterMaxAgeHours * 3600 * 1000;
     if (force || !state.staff.size || stale) await refreshRoster(false);
   }
-  $("setSync").addEventListener("click", async () => { const r = await Sync.run("manual"); toast(r.msg, r.ok === false); renderSettings(); });
+  $("setSync").addEventListener("click", () => guardAction("setSync", async () => { const r = await Sync.run("manual"); toast(r.msg, r.ok === false); renderSettings(); return true; }, 450));
   if ($("migrateFlushBtn")) $("migrateFlushBtn").addEventListener("click", async () => { const r = await Sync.run("manual"); toast(r.msg, r.ok === false); renderSettings(); });
   // The station key is typed once per tablet by the manager and is never shown again.
   // One function applies a key, whether it was typed, pasted or scanned. The Command Center shows a
