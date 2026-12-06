@@ -148,12 +148,25 @@ function runReleaseGate(action) {
 
 const localWrangler = path.join(REPO_ROOT, 'node_modules', '.bin', process.platform === 'win32' ? 'wrangler.cmd' : 'wrangler');
 const wranglerBin = fs.existsSync(localWrangler) ? localWrangler : 'wrangler';
+let _gateHeld = false;
+function _abortOnSignal(sig) {
+  if (_gateHeld) {
+    _gateHeld = false;
+    try { runReleaseGate('abort'); } catch (_) {}
+  }
+  process.exit(sig === 'SIGINT' ? 130 : 143);
+}
+process.on('SIGINT', () => _abortOnSignal('SIGINT'));
+process.on('SIGTERM', () => _abortOnSignal('SIGTERM'));
 runReleaseGate('acquire');
+_gateHeld = true;
 try {
   runWranglerDeploy(wranglerBin, REPO_ROOT);
 } catch (err) {
+  _gateHeld = false;
   try { runReleaseGate('abort'); } catch (_) {}
   console.error(err?.message || err);
   process.exit(1);
 }
+_gateHeld = false;
 runReleaseGate('complete');
