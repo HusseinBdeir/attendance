@@ -1,20 +1,20 @@
 // BHFIRMS Attendance kiosk — service worker (v0.3.4): cache-first app shell + models,
 // Web Push + Home Screen Badging API (navigator.setAppBadge) + shared unread notification cache.
 // Bump CACHE AND the ?v= strings in index.html on every deploy (they must match — see PWA.md).
-const CACHE = "bhfatt-v1.0.2";
+const CACHE = "bhfatt-v1.0.3";
 const NOTIF_CACHE = "bhfatt-notif-v1";
 const UNREAD_NOTIFS_URL = "./__att_unread_notifs.json";
 const SHELL = [
   "./",
   "./index.html",
-  "./css/att.css?v=1.0.2",
-  "./js/config.js?v=1.0.2",
-  "./js/endpoints.js?v=1.0.2",
-  "./js/db.js?v=1.0.2",
-  "./js/totp.js?v=1.0.2",
-  "./js/face.js?v=1.0.2",
-  "./js/sync.js?v=1.0.2",
-  "./js/app.js?v=1.0.2",
+  "./css/att.css?v=1.0.3",
+  "./js/config.js?v=1.0.3",
+  "./js/endpoints.js?v=1.0.3",
+  "./js/db.js?v=1.0.3",
+  "./js/totp.js?v=1.0.3",
+  "./js/face.js?v=1.0.3",
+  "./js/sync.js?v=1.0.3",
+  "./js/app.js?v=1.0.3",
   "./vendor/face-api.js",
   "./vendor/models/tiny_face_detector_model-weights_manifest.json",
   "./vendor/models/tiny_face_detector_model.bin",
@@ -27,12 +27,12 @@ const SHELL = [
   "./vendor/models/face_recognition_model-weights_manifest.json",
   "./vendor/models/face_recognition_model.bin",
   "./brand/isabi-header.svg",
-  "./manifest.webmanifest?v=1.0.2",
-  "./icon.svg?v=1.0.2",
-  "./icon-180.png?v=1.0.2",
-  "./icon-192.png?v=1.0.2",
-  "./icon-512.png?v=1.0.2",
-  "./icon-512-maskable.png?v=1.0.2",
+  "./manifest.webmanifest?v=1.0.3",
+  "./icon.svg?v=1.0.3",
+  "./icon-180.png?v=1.0.3",
+  "./icon-192.png?v=1.0.3",
+  "./icon-512.png?v=1.0.3",
+  "./icon-512-maskable.png?v=1.0.3",
 ];
 
 function applySwAppBadge(count) {
