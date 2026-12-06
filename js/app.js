@@ -1078,6 +1078,10 @@
 
   async function loop() {
     if (!state.running) return;
+    if (document.documentElement.classList.contains("auth-unpaired-boot")) {
+      setTimeout(loop, 400);
+      return;
+    }
     let delay = state.frameSource ? 120 : 85;
     try {
       if (!state.busy && Face.ready) {
@@ -2971,6 +2975,9 @@
         return false;
       }
       try { localStorage.setItem("att_auth_trusted_v1", "1"); } catch (_) {}
+      if (j && typeof j.browserTrustToken === "string" && j.browserTrustToken.trim()) {
+        try { localStorage.setItem("att_browser_trust_tok_v1", j.browserTrustToken.trim()); } catch (_) {}
+      }
       if (inp) inp.value = "";
       if (_attPushCancel) { try { _attPushCancel(); } catch (_) {} _attPushCancel = null; }
       syncAttAuthFirstGate();
@@ -3074,6 +3081,9 @@
             if (aborted) return;
             if (pj && pj.verified === true && pj.status === "approved") {
               try { localStorage.setItem("att_auth_trusted_v1", "1"); } catch (_) {}
+              if (pj && typeof pj.browserTrustToken === "string" && pj.browserTrustToken.trim()) {
+                try { localStorage.setItem("att_browser_trust_tok_v1", pj.browserTrustToken.trim()); } catch (_) {}
+              }
               cancel();
               syncAttAuthFirstGate();
               return;
@@ -3094,6 +3104,48 @@
         }
       }
     })();
+  }
+
+  let _attTrustRecheckBusy = false;
+  async function recheckAttBrowserTrust() {
+    if (_attTrustRecheckBusy) return false;
+    if (/ISABIKiosk\//i.test(navigator.userAgent || "")) return true;
+    try {
+      const k = String((await DBX.getMeta("apiKey", "")) || "").trim();
+      if (k.length >= 8) return true;
+    } catch (_) {}
+    if (!isAttBrowserTrusted()) return false;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) return true;
+    _attTrustRecheckBusy = true;
+    try {
+      let tok = "";
+      try { tok = String(localStorage.getItem("att_browser_trust_tok_v1") || "").trim(); } catch (_) {}
+      const ep = await attBootstrapEndpointUrl();
+      const res = await fetch(ep, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          op: "device_trust_status",
+          scope: "attendance",
+          site: state.site || C.defaultSite,
+          browserTrustToken: tok,
+        }),
+      });
+      if (!res.ok) return true;
+      const data = await res.json().catch(() => null);
+      if (data && data.ok === true && data.trusted === false) {
+        try { localStorage.removeItem("att_auth_trusted_v1"); } catch (_) {}
+        try { localStorage.removeItem("att_browser_trust_tok_v1"); } catch (_) {}
+        syncAttAuthFirstGate();
+        setAttAuthErr("Browser trust was revoked. Enter your 6-digit Authenticator code.");
+        return false;
+      }
+      return true;
+    } catch (_) {
+      return true;
+    } finally {
+      _attTrustRecheckBusy = false;
+    }
   }
 
   function wireAttAuthFirstGate() {
@@ -3127,6 +3179,14 @@
     }
     if (pushBtn) pushBtn.addEventListener("click", startAttAuthFirstPush);
     window.addEventListener("hashchange", consumeAttAuthLaunchHash);
+    if (!navigator.webdriver) {
+      window.addEventListener("online", () => { recheckAttBrowserTrust().catch(() => {}); });
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState === "visible") recheckAttBrowserTrust().catch(() => {});
+      });
+      setInterval(() => { recheckAttBrowserTrust().catch(() => {}); }, 60000);
+      recheckAttBrowserTrust().catch(() => {});
+    }
     consumeAttAuthLaunchHash();
   }
 
@@ -3214,7 +3274,7 @@
       keypad: Keypad,
       punch, hideCard, loadData, openManager, closeManager, lastPunchRecent, recentPunches, startCamera, streamAlive,
       computeAttendanceNotifs, updateAttendanceAppBadge, markAttNotifChecked, markAllAttNotifsChecked, pushAttNotif,
-      isAttBrowserTrusted, syncAttAuthFirstGate, submitAttAuthFirstCode,
+      isAttBrowserTrusted, syncAttAuthFirstGate, submitAttAuthFirstCode, recheckAttBrowserTrust,
       db: DBX, sync: Sync, face: Face,
     };
   }

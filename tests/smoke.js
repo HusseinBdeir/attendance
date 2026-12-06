@@ -2574,12 +2574,14 @@ async function waitFor(page, fn, arg, timeout) {
     key: await ATT_TEST.db.getMeta("apiKey", ""), version: ATT_CONFIG.version,
     flushHiddenOnNonGh: Boolean(document.getElementById("migrateFlushCard")?.hidden),
   }));
-  check("nothing is left queued, flush card is hidden off GitHub Pages, and version is 1.0.0", leftover.staff === 0 && leftover.punches === 0 && leftover.faces === 0 && leftover.key === "k" && leftover.version === "1.0.0" && leftover.flushHiddenOnNonGh === true, leftover);
+  check("nothing is left queued, flush card is hidden off GitHub Pages, and version is 1.0.1", leftover.staff === 0 && leftover.punches === 0 && leftover.faces === 0 && leftover.key === "k" && leftover.version === "1.0.1" && leftover.flushHiddenOnNonGh === true, leftover);
 
-  // 27. v1.0.0 First-Time Authenticator Gate on fresh untrusted browser
+  // 27. v1.0.1 First-Time Authenticator Gate + Browser Trust Revocation on fresh untrusted browser
   const attBootSecret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
   const gateCtx = await browser.newContext({ permissions: ["camera"], viewport: { width: 1280, height: 800 } });
   const gatePage = await gateCtx.newPage();
+  let attTrustRevokedFlag = false;
+  let attTrustStatusCode = 200;
   await gatePage.route("https://isabisystems.com/app/api/kiosk/verify", async route => {
     const req = route.request();
     let payload = {};
@@ -2587,9 +2589,29 @@ async function waitFor(page, fn, arg, timeout) {
     if (payload.op === "device_bootstrap_totp") {
       const expected = mockTotpAtStep(attBootSecret, Math.floor(Date.now() / 30000));
       if (payload.scope === "attendance" && payload.code === expected) {
-        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, verified: true, scope: "attendance" }) });
+        return route.fulfill({
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify({
+            ok: true,
+            verified: true,
+            scope: "attendance",
+            browserTrustToken: "ikt1.attendance.u1.1.1.9999999999." + "b".repeat(64),
+            browserEpoch: 1,
+          }),
+        });
       }
       return route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ ok: false, verified: false, error: "Invalid Authenticator code." }) });
+    }
+    if (payload.op === "device_trust_status") {
+      if (attTrustStatusCode !== 200) {
+        return route.fulfill({ status: attTrustStatusCode, contentType: "application/json", body: JSON.stringify({ ok: false, error: "Server error" }) });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({ ok: true, trusted: !attTrustRevokedFlag, browserEpoch: attTrustRevokedFlag ? 2 : 1 }),
+      });
     }
     return route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ ok: false, error: "Unauthorized" }) });
   });
@@ -2623,15 +2645,42 @@ async function waitFor(page, fn, arg, timeout) {
     unpairedClass: document.documentElement.classList.contains("auth-unpaired-boot"),
     hash: location.hash,
     trustedHint: localStorage.getItem("att_auth_trusted_v1"),
+    trustTok: localStorage.getItem("att_browser_trust_tok_v1") || "",
     kioskVisible: getComputedStyle(document.getElementById("kiosk")).display !== "none",
   }));
+  // Transient 500 keeps Attendance unlocked
+  attTrustStatusCode = 500;
+  await gatePage.evaluate(() => ATT_TEST.recheckAttBrowserTrust());
+  const attStayedOpenOn500 = await gatePage.evaluate(() => !document.getElementById("authFirstGate").classList.contains("open"));
+  // Explicit revocation re-opens #authFirstGate and scrubs local trust tokens
+  attTrustStatusCode = 200;
+  attTrustRevokedFlag = true;
+  await gatePage.evaluate(() => ATT_TEST.recheckAttBrowserTrust());
+  const attRevokedLocked = await gatePage.evaluate(() => ({
+    unpairedClass: document.documentElement.classList.contains("auth-unpaired-boot"),
+    gateOpen: document.getElementById("authFirstGate").classList.contains("open"),
+    trustedHint: localStorage.getItem("att_auth_trusted_v1"),
+    trustTok: localStorage.getItem("att_browser_trust_tok_v1"),
+    errText: document.getElementById("attAuthFirstErr")?.textContent || "",
+  }));
+  // Provisioned apiKey (>= 8 chars) stays immune to browser trust revocation
+  await gatePage.evaluate(async () => {
+    await ATT_TEST.db.setMeta("apiKey", "att-station-key-immune-123");
+    localStorage.setItem("att_auth_trusted_v1", "1");
+    ATT_TEST.syncAttAuthFirstGate();
+  });
+  await gatePage.evaluate(() => ATT_TEST.recheckAttBrowserTrust());
+  const attStationImmune = await gatePage.evaluate(() => !document.getElementById("authFirstGate").classList.contains("open"));
   await gateCtx.close();
-  check("27. fresh untrusted browser blocks camera/Settings/#migrate=x behind #authFirstGate and #auth_code= unlocks",
+  check("27. fresh untrusted browser blocks camera/Settings/#migrate=x behind #authFirstGate, persists ikt1.* token, tolerates 500s, revokes on trusted:false, and keeps provisioned apiKey immune",
     gateLocked.unpairedClass && gateLocked.kioskHidden && !gateLocked.camAlive && !gateLocked.trusted && gateLocked.codeMaxLen === 7 &&
     mgrBlocked &&
     migBypassBlocked.unpairedClass && migBypassBlocked.gateOpen && migBypassBlocked.trustedHint === null && migBypassBlocked.mgrClosed &&
-    !gateUnlocked.unpairedClass && !gateUnlocked.hash.includes("auth_code") && gateUnlocked.trustedHint === "1" && gateUnlocked.kioskVisible,
-    { gateLocked, mgrBlocked, migBypassBlocked, gateUnlocked });
+    !gateUnlocked.unpairedClass && !gateUnlocked.hash.includes("auth_code") && gateUnlocked.trustedHint === "1" && gateUnlocked.trustTok.startsWith("ikt1.") && gateUnlocked.kioskVisible &&
+    attStayedOpenOn500 &&
+    attRevokedLocked.unpairedClass && attRevokedLocked.gateOpen && attRevokedLocked.trustedHint === null && attRevokedLocked.trustTok === null && /revoked/i.test(attRevokedLocked.errText) &&
+    attStationImmune,
+    { gateLocked, mgrBlocked, migBypassBlocked, gateUnlocked, attStayedOpenOn500, attRevokedLocked, attStationImmune });
 
   const iosBlurRuntime = await page.evaluate(() => {
     const el = document.querySelector(".pwa-status-bar-surface");

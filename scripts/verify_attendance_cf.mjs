@@ -78,18 +78,18 @@ async function main() {
   const cssSrc = fs.readFileSync(path.join(ROOT, 'css', 'att.css'), 'utf8');
   const cfgSrc = fs.readFileSync(path.join(ROOT, 'js', 'config.js'), 'utf8');
   const manSrc = fs.readFileSync(path.join(ROOT, 'manifest.webmanifest'), 'utf8');
-  assert.match(swSrc, /const CACHE = "bhfatt-v1\.0\.0";/);
-  assert.match(cfgSrc, /version:\s*"1\.0\.0"/);
-  assert.match(idxSrc, /manifest\.webmanifest\?v=1\.0\.0/);
-  assert.match(idxSrc, /js\/app\.js\?v=1\.0\.0/);
-  assert.match(idxSrc, /js\/totp\.js\?v=1\.0\.0/);
+  assert.match(swSrc, /const CACHE = "bhfatt-v1\.0\.1";/);
+  assert.match(cfgSrc, /version:\s*"1\.0\.1"/);
+  assert.match(idxSrc, /manifest\.webmanifest\?v=1\.0\.1/);
+  assert.match(idxSrc, /js\/app\.js\?v=1\.0\.1/);
+  assert.match(idxSrc, /js\/totp\.js\?v=1\.0\.1/);
   assert.match(idxSrc, /class="pwa-status-bar-surface"/);
   assert.match(cssSrc, /--ios-pwa-top-clear/);
-  assert.match(manSrc, /icon\.svg\?v=1\.0\.0/);
+  assert.match(manSrc, /icon\.svg\?v=1\.0\.1/);
   const shellSlice = swSrc.slice(swSrc.indexOf('const SHELL'), swSrc.indexOf('];', swSrc.indexOf('const SHELL')));
   assert.equal(shellSlice.includes('reset.html'), false, 'reset.html must NOT be in sw.js SHELL');
   assert.match(swSrc, /url\.pathname\.endsWith\("\/reset\.html"\)/, 'sw.js fetch must bypass /reset.html');
-  console.log('[PASS] Attendance v1.0.0 lockstep parity, iOS status-bar surface & reset.html SW exclusion');
+  console.log('[PASS] Attendance v1.0.1 lockstep parity, iOS status-bar surface & reset.html SW exclusion');
 
   // 3. Worker allowlist & quarantine checks
   const env = {
