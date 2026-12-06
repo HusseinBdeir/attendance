@@ -72,24 +72,27 @@ async function main() {
   }
   console.log('[PASS] Attendance deploy_cf.mjs --dry stages exact 30 allowlisted files');
 
-  // 2. Lockstep v0.9.0 parity & sw.js reset.html exclusion
+  // 2. Lockstep parity & sw.js reset.html exclusion
   const swSrc = fs.readFileSync(path.join(ROOT, 'sw.js'), 'utf8');
   const idxSrc = fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8');
   const cssSrc = fs.readFileSync(path.join(ROOT, 'css', 'att.css'), 'utf8');
   const cfgSrc = fs.readFileSync(path.join(ROOT, 'js', 'config.js'), 'utf8');
   const manSrc = fs.readFileSync(path.join(ROOT, 'manifest.webmanifest'), 'utf8');
-  assert.match(swSrc, /const CACHE = "bhfatt-v1\.0\.2";/);
-  assert.match(cfgSrc, /version:\s*"1\.0\.2"/);
-  assert.match(idxSrc, /manifest\.webmanifest\?v=1\.0\.2/);
-  assert.match(idxSrc, /js\/app\.js\?v=1\.0\.2/);
-  assert.match(idxSrc, /js\/totp\.js\?v=1\.0\.2/);
+  // Version read from sw.js, so a release bump never needs this file edited.
+  const VER = (swSrc.match(/const CACHE = "bhfatt-v(\d+\.\d+\.\d+)";/) || [])[1];
+  assert.ok(VER, 'sw.js CACHE must be bhfatt-v<MAJOR.MINOR.PATCH> (bump with memory/Admin/pwa-version.py)');
+  assert.ok(cfgSrc.includes(`version: "${VER}"`), `js/config.js version must be ${VER}`);
+  assert.ok(idxSrc.includes(`manifest.webmanifest?v=${VER}"`), `index.html manifest must be ?v=${VER}`);
+  assert.ok(idxSrc.includes(`js/app.js?v=${VER}"`), `index.html js/app.js must be ?v=${VER}`);
+  assert.ok(idxSrc.includes(`js/totp.js?v=${VER}"`), `index.html js/totp.js must be ?v=${VER}`);
   assert.match(idxSrc, /class="pwa-status-bar-surface"/);
   assert.match(cssSrc, /--ios-pwa-top-clear/);
-  assert.match(manSrc, /icon\.svg\?v=1\.0\.2/);
+  assert.match(cssSrc, /^\*(?:\s*,\s*\*::(?:before|after))*\s*\{[^}]*\btouch-action:\s*manipulation\s*;/m, 'att.css must carry the iOS double-tap zoom guard (PWA.md § 3.14)');
+  assert.ok(manSrc.includes(`icon.svg?v=${VER}"`), `manifest icon must be ?v=${VER}`);
   const shellSlice = swSrc.slice(swSrc.indexOf('const SHELL'), swSrc.indexOf('];', swSrc.indexOf('const SHELL')));
   assert.equal(shellSlice.includes('reset.html'), false, 'reset.html must NOT be in sw.js SHELL');
   assert.match(swSrc, /url\.pathname\.endsWith\("\/reset\.html"\)/, 'sw.js fetch must bypass /reset.html');
-  console.log('[PASS] Attendance v1.0.2 lockstep parity, iOS status-bar surface & reset.html SW exclusion');
+  console.log(`[PASS] Attendance v${VER} lockstep parity, iOS status-bar surface, double-tap zoom guard & reset.html SW exclusion`);
 
   // 3. Worker allowlist & quarantine checks
   const env = {

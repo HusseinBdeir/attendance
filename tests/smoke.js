@@ -122,6 +122,9 @@ function loadPlaywright() {
 
 const { chromium } = loadPlaywright();
 const ROOT = path.resolve(__dirname, "..");
+// Shell version read from sw.js, so a release bump never needs this file edited.
+const SW_VER = (fs.readFileSync(path.join(ROOT, "sw.js"), "utf8").match(/const CACHE = "bhfatt-v([^"]+)"/) || [])[1];
+if (!SW_VER) throw new Error("sw.js CACHE must be bhfatt-v<version>");
 const MIME = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -671,6 +674,12 @@ async function waitFor(page, fn, arg, timeout) {
   check("pin-only enrolment saved", await page.evaluate(() => ATT_TEST.saveEnrolment()));
   await page.evaluate(() => ATT_TEST.closeManager());
   await page.click("#btnPin");
+  // iOS double-tap zoom guard (PWA.md § 3.14): every layer a keypad tap crosses must drop double-tap zoom.
+  const tapGuard = await page.evaluate(() => ["html", "body", "#keypad", '#keypad button[data-k="9"]', '#keypad button[data-k="x"]', "#authFirstGate"]
+    .filter(s => document.querySelector(s))
+    .map(s => [s, getComputedStyle(document.querySelector(s)).touchAction]));
+  check("iOS double-tap zoom guard (touch-action: manipulation) on every keypad layer",
+    tapGuard.length >= 4 && tapGuard.every(([, v]) => v === "manipulation"), tapGuard);
   for (const k of ["9", "9", "9", "9"]) await page.click(`#keypad button[data-k="${k}"]`);
   await sleep(600);
   check("wrong PIN keeps the keypad open", await page.evaluate(() => document.getElementById("keypad").classList.contains("open")));
@@ -2574,7 +2583,7 @@ async function waitFor(page, fn, arg, timeout) {
     key: await ATT_TEST.db.getMeta("apiKey", ""), version: ATT_CONFIG.version,
     flushHiddenOnNonGh: Boolean(document.getElementById("migrateFlushCard")?.hidden),
   }));
-  check("nothing is left queued, flush card is hidden off GitHub Pages, and version is 1.0.2", leftover.staff === 0 && leftover.punches === 0 && leftover.faces === 0 && leftover.key === "k" && leftover.version === "1.0.2" && leftover.flushHiddenOnNonGh === true, leftover);
+  check(`nothing is left queued, flush card is hidden off GitHub Pages, and version is ${SW_VER}`, leftover.staff === 0 && leftover.punches === 0 && leftover.faces === 0 && leftover.key === "k" && leftover.version === SW_VER && leftover.flushHiddenOnNonGh === true, leftover);
 
   // 27. v1.0.2 First-Time Authenticator Gate + Browser Trust Revocation on fresh untrusted browser
   console.log("27. v1.0.2 First-Time Authenticator Gate + Revocation (#authFirstGate)");
