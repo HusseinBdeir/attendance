@@ -3149,11 +3149,26 @@
   }
 
   function wireAttAuthFirstGate() {
+    const gate = $("authFirstGate");
     const inp = $("attAuthFirstCodeInput");
     const verifyBtn = $("attAuthFirstVerifyBtn");
     const pasteBtn = $("attAuthFirstPasteBtn");
     const pushBtn = $("attAuthFirstPushBtn");
+    const numpad = $("attAuthFirstNumpad");
+    const isTouchPrimary = () => {
+      try {
+        return Boolean(
+          !navigator.webdriver &&
+          ((window.matchMedia && window.matchMedia("(pointer: coarse)").matches) || (navigator.maxTouchPoints > 0 && window.innerWidth <= 1024))
+        );
+      } catch (_) { return false; }
+    };
     if (inp) {
+      try {
+        const touchOnly = isTouchPrimary();
+        inp.inputMode = touchOnly ? "none" : "numeric";
+        inp.readOnly = touchOnly;
+      } catch (_) {}
       inp.addEventListener("input", () => {
         const clean = String(inp.value || "").replace(/\D+/g, "").slice(0, 6);
         if (inp.value !== clean) inp.value = clean;
@@ -3163,6 +3178,98 @@
         if (e.key === "Enter") { e.preventDefault(); submitAttAuthFirstCode(); }
       });
     }
+    const applyDigits = nextRaw => {
+      if (!inp) return;
+      const clean = String(nextRaw || "").replace(/\D+/g, "").slice(0, 6);
+      inp.value = clean;
+      inp.dispatchEvent(new Event("input", { bubbles: true }));
+    };
+    if (numpad && inp) {
+      numpad.addEventListener("pointerdown", ev => {
+        if (ev.target && ev.target.closest("button")) ev.preventDefault();
+      });
+      numpad.addEventListener("click", ev => {
+        const digitBtn = ev.target && ev.target.closest("[data-numpad-digit]");
+        if (digitBtn) {
+          if (_attAuthBusy) return;
+          const cur = String(inp.value || "").replace(/\D+/g, "").slice(0, 6);
+          if (cur.length >= 6) return;
+          setAttAuthErr("");
+          applyDigits(cur + String(digitBtn.getAttribute("data-numpad-digit") || ""));
+          return;
+        }
+        if (ev.target && ev.target.closest("[data-numpad-back]")) {
+          if (_attAuthBusy) return;
+          const cur = String(inp.value || "").replace(/\D+/g, "").slice(0, 6);
+          setAttAuthErr("");
+          applyDigits(cur.slice(0, -1));
+        }
+      });
+    }
+    document.addEventListener("keydown", ev => {
+      if (!gate || !gate.classList.contains("open") || _attAuthBusy || !inp) return;
+      const ae = document.activeElement;
+      if (ae && ae !== inp && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.isContentEditable)) return;
+      if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+      if (/^[0-9]$/.test(ev.key)) {
+        if (ae === inp && !inp.readOnly) return;
+        ev.preventDefault();
+        const cur = String(inp.value || "").replace(/\D+/g, "").slice(0, 6);
+        if (cur.length < 6) {
+          setAttAuthErr("");
+          applyDigits(cur + ev.key);
+        }
+      } else if (ev.key === "Backspace") {
+        if (ae === inp && !inp.readOnly) return;
+        ev.preventDefault();
+        const cur = String(inp.value || "").replace(/\D+/g, "").slice(0, 6);
+        setAttAuthErr("");
+        applyDigits(cur.slice(0, -1));
+      } else if (ev.key === "Enter" && ae !== inp) {
+        ev.preventDefault();
+        submitAttAuthFirstCode();
+      }
+    });
+    document.addEventListener("paste", ev => {
+      if (!gate || !gate.classList.contains("open") || _attAuthBusy || !inp) return;
+      const ae = document.activeElement;
+      if (ae && ae !== inp && (ae.tagName === "INPUT" || ae.tagName === "TEXTAREA" || ae.isContentEditable)) return;
+      const txt = (ev.clipboardData && ev.clipboardData.getData) ? ev.clipboardData.getData("text") : "";
+      const clean = String(txt || "").replace(/\D+/g, "").slice(0, 6);
+      if (clean) {
+        ev.preventDefault();
+        applyDigits(clean);
+      }
+    });
+    const syncVisualViewport = () => {
+      try {
+        const rootEl = document.documentElement;
+        const vv = window.visualViewport;
+        const gateOpen = Boolean(gate && gate.classList.contains("open"));
+        if (!gateOpen || !vv) {
+          rootEl.classList.remove("auth-kb-open");
+          rootEl.style.removeProperty("--auth-vv-h");
+          rootEl.style.removeProperty("--auth-vv-top");
+          return;
+        }
+        if (vv.height < (window.innerHeight - 80)) {
+          rootEl.classList.add("auth-kb-open");
+          rootEl.style.setProperty("--auth-vv-h", Math.max(220, Math.round(vv.height)) + "px");
+          rootEl.style.setProperty("--auth-vv-top", Math.max(0, Math.round(vv.offsetTop || 0)) + "px");
+          if (rootEl.classList.contains("ios-standalone") && window.scrollY !== 0) window.scrollTo(0, 0);
+        } else {
+          rootEl.classList.remove("auth-kb-open");
+          rootEl.style.removeProperty("--auth-vv-h");
+          rootEl.style.removeProperty("--auth-vv-top");
+        }
+      } catch (_) {}
+    };
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener("resize", syncVisualViewport);
+      window.visualViewport.addEventListener("scroll", syncVisualViewport);
+    }
+    window.addEventListener("focusin", syncVisualViewport);
+    window.addEventListener("focusout", () => setTimeout(syncVisualViewport, 60));
     if (verifyBtn) verifyBtn.addEventListener("click", () => submitAttAuthFirstCode());
     if (pasteBtn && inp) {
       pasteBtn.addEventListener("click", async () => {
@@ -3174,7 +3281,7 @@
             if (clean.length === 6) { await submitAttAuthFirstCode(clean); return; }
           }
         } catch (_) {}
-        inp.focus();
+        if (!isTouchPrimary()) inp.focus();
       });
     }
     if (pushBtn) pushBtn.addEventListener("click", startAttAuthFirstPush);

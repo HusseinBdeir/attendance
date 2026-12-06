@@ -8,10 +8,10 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Attendance">
-<link rel="manifest" href="manifest.webmanifest?v=1.0.1">
-<link rel="icon" type="image/svg+xml" href="icon.svg?v=1.0.1">
-<link rel="apple-touch-icon" href="icon-180.png?v=1.0.1">
-<link rel="stylesheet" href="css/att.css?v=1.0.1">
+<link rel="manifest" href="manifest.webmanifest?v=1.0.2">
+<link rel="icon" type="image/svg+xml" href="icon.svg?v=1.0.2">
+<link rel="apple-touch-icon" href="icon-180.png?v=1.0.2">
+<link rel="stylesheet" href="css/att.css?v=1.0.2">
 <script id="pre">(function(){try{var d=document.documentElement;if((window.navigator&&window.navigator.standalone)||(window.matchMedia&&window.matchMedia('(display-mode: standalone)').matches))d.classList.add('ios-standalone');if(!/ISABIKiosk\//i.test(navigator.userAgent||'')&&localStorage.getItem('att_auth_trusted_v1')!=='1')d.classList.add('auth-unpaired-boot');}catch(_){}})();</script>
 </head>
 <body class="loading">
@@ -21,12 +21,25 @@
 <section id="authFirstGate" role="dialog" aria-modal="true" aria-labelledby="attAuthFirstTitle">
   <div class="att-authgate-box">
     <img class="brand att-authgate-brand" src="brand/isabi-header.svg" alt="ISABI Systems">
-    <h1 id="attAuthFirstTitle">Authorize Attendance Kiosk</h1>
-    <p class="att-authgate-desc">First-time access requires ISABI Authenticator verification (6-digit code or phone approval) before starting the camera or opening Settings.</p>
+    <h1 id="attAuthFirstTitle">Verify Attendance Kiosk</h1>
+    <p class="att-authgate-desc">Enter your 6-digit code or approve on your phone.</p>
     <div class="att-authgate-row">
-      <input id="attAuthFirstCodeInput" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="7" autocomplete="one-time-code" placeholder="6-digit code" aria-label="6-digit Authenticator code" dir="ltr">
-      <button id="attAuthFirstPasteBtn" class="btn" type="button">Paste</button>
+      <input id="attAuthFirstCodeInput" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="7" autocomplete="one-time-code" placeholder="000 000" aria-label="6-digit Authenticator code" dir="ltr" data-auth-code-input="1" data-touch-inputmode="none">
       <button id="attAuthFirstVerifyBtn" class="btn primary" type="button">Verify</button>
+    </div>
+    <div id="attAuthFirstNumpad" class="auth-numpad" data-auth-numpad="1" role="group" aria-label="Numeric code keypad" dir="ltr">
+      <button type="button" class="auth-numpad-key" data-numpad-digit="1">1</button>
+      <button type="button" class="auth-numpad-key" data-numpad-digit="2">2</button>
+      <button type="button" class="auth-numpad-key" data-numpad-digit="3">3</button>
+      <button type="button" class="auth-numpad-key" data-numpad-digit="4">4</button>
+      <button type="button" class="auth-numpad-key" data-numpad-digit="5">5</button>
+      <button type="button" class="auth-numpad-key" data-numpad-digit="6">6</button>
+      <button type="button" class="auth-numpad-key" data-numpad-digit="7">7</button>
+      <button type="button" class="auth-numpad-key" data-numpad-digit="8">8</button>
+      <button type="button" class="auth-numpad-key" data-numpad-digit="9">9</button>
+      <button id="attAuthFirstPasteBtn" class="auth-numpad-key auth-numpad-fn" type="button">Paste</button>
+      <button type="button" class="auth-numpad-key" data-numpad-digit="0">0</button>
+      <button id="attAuthFirstBackBtn" class="auth-numpad-key auth-numpad-fn" type="button" data-numpad-back="1" aria-label="Backspace"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 4H8l-7 8 7 8h13a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2z"/><line x1="18" y1="9" x2="12" y2="15"/><line x1="12" y1="9" x2="18" y2="15"/></svg></button>
     </div>
     <button id="attAuthFirstPushBtn" class="btn wide att-authgate-push-btn" type="button">Approve on Phone</button>
     <div id="attAuthFirstPushBox" class="att-authgate-push-box" hidden></div>
@@ -511,12 +524,12 @@
 <canvas id="snap" hidden></canvas>
 
 <script src="vendor/face-api.js"></script>
-<script src="js/config.js?v=1.0.1"></script>
-<script src="js/endpoints.js?v=1.0.1"></script>
-<script src="js/db.js?v=1.0.1"></script>
-<script src="js/totp.js?v=1.0.1"></script>
-<script src="js/face.js?v=1.0.1"></script>
-<script src="js/sync.js?v=1.0.1"></script>
-<script src="js/app.js?v=1.0.1"></script>
+<script src="js/config.js?v=1.0.2"></script>
+<script src="js/endpoints.js?v=1.0.2"></script>
+<script src="js/db.js?v=1.0.2"></script>
+<script src="js/totp.js?v=1.0.2"></script>
+<script src="js/face.js?v=1.0.2"></script>
+<script src="js/sync.js?v=1.0.2"></script>
+<script src="js/app.js?v=1.0.2"></script>
 </body>
 </html>

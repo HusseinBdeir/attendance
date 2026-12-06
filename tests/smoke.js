@@ -2574,9 +2574,10 @@ async function waitFor(page, fn, arg, timeout) {
     key: await ATT_TEST.db.getMeta("apiKey", ""), version: ATT_CONFIG.version,
     flushHiddenOnNonGh: Boolean(document.getElementById("migrateFlushCard")?.hidden),
   }));
-  check("nothing is left queued, flush card is hidden off GitHub Pages, and version is 1.0.1", leftover.staff === 0 && leftover.punches === 0 && leftover.faces === 0 && leftover.key === "k" && leftover.version === "1.0.1" && leftover.flushHiddenOnNonGh === true, leftover);
+  check("nothing is left queued, flush card is hidden off GitHub Pages, and version is 1.0.2", leftover.staff === 0 && leftover.punches === 0 && leftover.faces === 0 && leftover.key === "k" && leftover.version === "1.0.2" && leftover.flushHiddenOnNonGh === true, leftover);
 
-  // 27. v1.0.1 First-Time Authenticator Gate + Browser Trust Revocation on fresh untrusted browser
+  // 27. v1.0.2 First-Time Authenticator Gate + Browser Trust Revocation on fresh untrusted browser
+  console.log("27. v1.0.2 First-Time Authenticator Gate + Revocation (#authFirstGate)");
   const attBootSecret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP";
   const gateCtx = await browser.newContext({ permissions: ["camera"], viewport: { width: 1280, height: 800 } });
   const gatePage = await gateCtx.newPage();
@@ -2623,7 +2624,20 @@ async function waitFor(page, fn, arg, timeout) {
     camAlive: Boolean(window.ATT_TEST && ATT_TEST.streamAlive()),
     trusted: Boolean(window.ATT_TEST && ATT_TEST.isAttBrowserTrusted()),
     codeMaxLen: Number(document.getElementById("attAuthFirstCodeInput")?.maxLength || 0),
+    hasNumpad: Boolean(document.querySelector('#attAuthFirstNumpad[data-auth-numpad="1"][dir="ltr"]')),
+    inpDir: document.getElementById("attAuthFirstCodeInput")?.dir,
   }));
+  const attPadInteractive = await gatePage.evaluate(() => {
+    const inp = document.getElementById("attAuthFirstCodeInput");
+    const pad = document.getElementById("attAuthFirstNumpad");
+    pad?.querySelector('[data-numpad-digit="3"]')?.click();
+    pad?.querySelector('[data-numpad-digit="4"]')?.click();
+    const two = inp?.value || "";
+    pad?.querySelector('[data-numpad-back]')?.click();
+    const one = inp?.value || "";
+    pad?.querySelector('[data-numpad-back]')?.click();
+    return { two, one, cleared: inp?.value || "" };
+  });
   await gatePage.evaluate(() => { const b = document.getElementById("btnMgr"); if (b) b.click(); });
   const mgrBlocked = await gatePage.evaluate(() => !document.getElementById("keypad").classList.contains("open") && !document.getElementById("mgr").classList.contains("open"));
   await gatePage.goto(BASE + "/#migrate=x");
@@ -2673,7 +2687,8 @@ async function waitFor(page, fn, arg, timeout) {
   const attStationImmune = await gatePage.evaluate(() => !document.getElementById("authFirstGate").classList.contains("open"));
   await gateCtx.close();
   check("27. fresh untrusted browser blocks camera/Settings/#migrate=x behind #authFirstGate, persists ikt1.* token, tolerates 500s, revokes on trusted:false, and keeps provisioned apiKey immune",
-    gateLocked.unpairedClass && gateLocked.kioskHidden && !gateLocked.camAlive && !gateLocked.trusted && gateLocked.codeMaxLen === 7 &&
+    gateLocked.unpairedClass && gateLocked.kioskHidden && !gateLocked.camAlive && !gateLocked.trusted && gateLocked.codeMaxLen === 7 && gateLocked.hasNumpad && gateLocked.inpDir === "ltr" &&
+    attPadInteractive.two === "34" && attPadInteractive.one === "3" && attPadInteractive.cleared === "" &&
     mgrBlocked &&
     migBypassBlocked.unpairedClass && migBypassBlocked.gateOpen && migBypassBlocked.trustedHint === null && migBypassBlocked.mgrClosed &&
     !gateUnlocked.unpairedClass && !gateUnlocked.hash.includes("auth_code") && gateUnlocked.trustedHint === "1" && gateUnlocked.trustTok.startsWith("ikt1.") && gateUnlocked.kioskVisible &&

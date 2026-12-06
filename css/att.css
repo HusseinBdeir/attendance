@@ -35,7 +35,7 @@
   --shadow-card: 0 8px 28px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
-* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+* { box-sizing: border-box; touch-action: manipulation; -webkit-tap-highlight-color: transparent; }
 html, body {
   margin: 0;
   height: 100%;
@@ -1705,6 +1705,8 @@ html.auth-unpaired-boot #pinModal {
   padding: 20px;
   background: #0B1730;
   color: #f8fafc;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
 }
 html.auth-unpaired-boot #authFirstGate,
 #authFirstGate.open {
@@ -1712,53 +1714,94 @@ html.auth-unpaired-boot #authFirstGate,
 }
 .att-authgate-box {
   width: 100%;
-  max-width: 440px;
+  max-width: 400px;
+  margin: auto;
   background: rgba(15, 23, 42, 0.96);
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 16px;
-  padding: 24px;
+  padding: 22px;
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
   text-align: center;
 }
 .att-authgate-brand {
   height: 28px;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 .att-authgate-box h1 {
-  margin: 0 0 8px;
+  margin: 0 0 6px;
   font-size: 20px;
 }
 .att-authgate-desc {
-  margin: 0 0 16px;
+  margin: 0 0 14px;
   font-size: 13.5px;
   line-height: 1.45;
   color: #cbd5e1;
 }
 .att-authgate-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
-  align-items: center;
+  align-items: stretch;
 }
 #attAuthFirstCodeInput {
-  flex: 1 1 130px;
+  width: 100%;
   min-width: 0;
-  min-height: 44px;
+  height: 46px;
+  min-height: 46px;
   padding: 8px 10px;
   border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.22);
   background: rgba(15, 23, 42, 0.9);
   color: #f8fafc;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 16px !important;
-  letter-spacing: 0.18em;
+  font-family: inherit;
+  font-variant-numeric: tabular-nums;
+  font-size: 20px !important;
+  font-weight: 700;
+  letter-spacing: 0.22em;
   text-align: center;
+  box-sizing: border-box;
 }
 .att-authgate-row .btn,
 .att-authgate-push-btn {
+  min-height: 46px;
+}
+.auth-numpad {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+.auth-numpad-key {
+  height: 46px;
   min-height: 44px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(30, 41, 59, 0.85);
+  color: #f8fafc;
+  font-family: inherit;
+  font-size: 19px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 6px;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: manipulation;
+}
+.auth-numpad-key:active {
+  transform: scale(0.97);
+}
+.auth-numpad-fn {
+  font-size: 13px;
+  font-weight: 700;
+  color: #cbd5e1;
 }
 .att-authgate-push-btn {
   margin-top: 10px;
+  min-height: 44px;
 }
 .att-authgate-push-box {
   margin-top: 10px;
@@ -1787,8 +1830,50 @@ html.auth-unpaired-boot #authFirstGate,
   color: #fecaca;
   font-size: 13px;
 }
+@media (max-height: 540px) {
+  #authFirstGate {
+    padding: 10px 14px;
+    align-items: flex-start;
+  }
+  .att-authgate-box {
+    padding: 14px 16px;
+  }
+  .att-authgate-brand {
+    margin-bottom: 6px;
+  }
+  .att-authgate-desc {
+    margin-bottom: 8px;
+  }
+  #attAuthFirstCodeInput,
+  .att-authgate-row .btn {
+    height: 40px;
+    min-height: 40px;
+  }
+  .auth-numpad {
+    gap: 5px;
+    margin-top: 8px;
+  }
+  .auth-numpad-key {
+    height: 36px;
+    min-height: 36px;
+    font-size: 16px;
+  }
+  .att-authgate-push-btn {
+    margin-top: 8px;
+    min-height: 40px;
+  }
+}
 @supports (-webkit-touch-callout: none) {
   html.ios-standalone #authFirstGate {
     padding-top: max(20px, var(--ios-pwa-top-clear));
   }
+}
+html.ios-standalone.auth-kb-open #authFirstGate,
+html.auth-kb-open #authFirstGate {
+  top: var(--auth-vv-top, 0px) !important;
+  bottom: auto !important;
+  height: var(--auth-vv-h, 100vh) !important;
+  min-height: var(--auth-vv-h, 100vh) !important;
+  max-height: var(--auth-vv-h, 100vh) !important;
+  align-items: flex-start !important;
 }
