@@ -1,12 +1,16 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, '..');
 const DIST_DIR = path.join(REPO_ROOT, '.cf-dist');
 const IS_DRY = process.argv.includes('--dry');
+const SKIP_GATE = process.argv.includes('--skip-release-gate');
+const IS_REDEPLOY = process.argv.includes('--redeploy');
+const SKIP_LIVE = process.argv.includes('--skip-live-version-check');
 
 const EXACT_FILES = [
   'index.html',
@@ -107,7 +111,7 @@ function runWranglerDeploy(wranglerBin, cwd) {
     if (code === 0) return;
     const out = `${res.stdout || ''}\n${res.stderr || ''}\n${res.error?.message || ''}`;
     if (!transientRe.test(out) || attempt >= retryDelays.length) {
-      process.exit(code || 1);
+      throw new Error(`wrangler deploy exited with status ${code || 1}`);
     }
     const waitMs = retryDelays[attempt];
     console.warn(`[deploy_cf:attendance] Transient network/5xx error; retrying wrangler deploy in ${waitMs}ms...`);
@@ -115,6 +119,41 @@ function runWranglerDeploy(wranglerBin, cwd) {
   }
 }
 
+function findPythonBin() {
+  for (const cand of ['C:\\Users\\hbdei\\.local\\python312\\python.exe', 'C:\\Python314\\python.exe', 'python']) {
+    if (cand === 'python' || fs.existsSync(cand)) return cand;
+  }
+  return 'python';
+}
+
+function resolveReleaseScript() {
+  const cands = [
+    process.env.THEO_PWA_RELEASE_PY,
+    path.resolve(REPO_ROOT, '..', 'memory', 'Admin', 'pwa-release.py'),
+    path.join(os.homedir(), 'bhfirms', 'memory', 'Admin', 'pwa-release.py'),
+  ].filter(Boolean);
+  return cands.find((p) => fs.existsSync(p)) || '';
+}
+
+function runReleaseGate(action) {
+  if (SKIP_GATE) return;
+  const script = resolveReleaseScript();
+  if (!script) throw new Error('Cannot locate memory/Admin/pwa-release.py (pass --skip-release-gate only for emergency bootstrap)');
+  const args = [script, action, 'attendance'];
+  if (action !== 'abort') args.push('--dir', REPO_ROOT);
+  if (IS_REDEPLOY) args.push('--redeploy');
+  if (action === 'acquire' && SKIP_LIVE) args.push('--skip-live-check');
+  execFileSync(findPythonBin(), args, { cwd: REPO_ROOT, stdio: 'inherit' });
+}
+
 const localWrangler = path.join(REPO_ROOT, 'node_modules', '.bin', process.platform === 'win32' ? 'wrangler.cmd' : 'wrangler');
 const wranglerBin = fs.existsSync(localWrangler) ? localWrangler : 'wrangler';
-runWranglerDeploy(wranglerBin, REPO_ROOT);
+runReleaseGate('acquire');
+try {
+  runWranglerDeploy(wranglerBin, REPO_ROOT);
+} catch (err) {
+  try { runReleaseGate('abort'); } catch (_) {}
+  console.error(err?.message || err);
+  process.exit(1);
+}
+runReleaseGate('complete');
