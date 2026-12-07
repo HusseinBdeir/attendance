@@ -680,6 +680,10 @@ async function waitFor(page, fn, arg, timeout) {
     .map(s => [s, getComputedStyle(document.querySelector(s)).touchAction]));
   check("iOS double-tap zoom guard (touch-action: manipulation) on every keypad layer",
     tapGuard.length >= 4 && tapGuard.every(([, v]) => v === "manipulation"), tapGuard);
+  const ovGuard = await page.evaluate(() => ["html", "body"]
+    .map(s => [s, getComputedStyle(document.querySelector(s)).overscrollBehaviorX, getComputedStyle(document.querySelector(s)).overscrollBehaviorY]));
+  check("overscroll history-navigation guard (overscroll-behavior: none) on html and body",
+    ovGuard.every(([, x, y]) => x === "none" && y === "none"), ovGuard);
   for (const k of ["9", "9", "9", "9"]) await page.click(`#keypad button[data-k="${k}"]`);
   await sleep(600);
   check("wrong PIN keeps the keypad open", await page.evaluate(() => document.getElementById("keypad").classList.contains("open")));
